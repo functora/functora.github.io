@@ -477,6 +477,10 @@ fix is released.
 
 ## Nix / Flake Infrastructure (Code Infrastructure, Tooling, Build, Test, Deploy)
 
+### Where You Are Running
+
+**You are an AI coding agent (such as opencode), and you always run inside the sandbox defined by `nix/vibe.nix`.** That sandbox is a nixpak/bubblewrap container: it has no Nix daemon, `/nix/store` is a read-only bind of the host store, and all writable state lives under `$HOME`. The host is a separate machine that you reach only through the sandbox's binds. Read "Nix Inside the vibe (nixpak) Sandbox" before running anything Nix-related or changing any sandbox configuration.
+
 ### Core Principle
 
 **Nix is the single source of truth for the entire development environment.** Every tool, compiler, SDK, library, and dependency required to build, test, run, and deploy the project must be declared and pinned in the flake (`flake.nix` / `flake.lock`). Nothing lives outside the flake. The host system is treated as bare hardware: it provides only the Nix package manager itself. All compilers, interpreters, build tools, system libraries, SDKs, and runtime dependencies are provided by the dev shell or flake outputs, never by global system installations.
@@ -507,6 +511,8 @@ nix develop
 
 (or via direnv if `.envrc` is present). Never run compilers, test runners, or linters outside `nix develop` — if a command works only outside the shell, the flake configuration is incomplete and must be fixed in `flake.nix`, not worked around.
 
+**Inside the vibe sandbox** - which is where you always run - Nix behaves differently: there is no daemon socket and `/nix/store` is a read-only bind of the host store. Use `nix develop --command <cmd>` rather than direnv, and read "Nix Inside the vibe (nixpak) Sandbox" below before changing any Nix or sandbox configuration.
+
 **Treat `flake.nix` as project infrastructure.** When adding a dependency (language package, system library, SDK, compiler toolchain, cross-compilation target), add it to `flake.nix` first. The flake is the project's `package.json` / `Cargo.toml` / `requirements.txt` for system-level tooling, and it must stay in sync with any language-level lock files.
 
 **Pin everything.** `flake.lock` must be committed. Do not regenerate it without understanding what changed and updating all dependent lock files. Language-level lock files (e.g. `Cargo.lock`, `package-lock.json`, `poetry.lock`) must be pinned and kept in sync with the flake's `cargoLock` / `npmLock` / equivalent declarations.
@@ -515,19 +521,61 @@ nix develop
 
 **Never assume host tools.** The agent must never rely on `rustc`, `cargo`, `node`, `npm`, `python`, `gradle`, `javac`, `make`, `gcc`, or any other tool being installed on the host. If the project needs it, it belongs in `flake.nix`.
 
-**Use the flake's toolchain, not manually located store binaries.** Do not hunt for `rustc`, `cargo`, or other compilers under `/nix/store` directly. Binaries found there may be older than the flake's declared toolchain and lack features needed by dependencies (for example, `rustc 1.86` does not support `let_chains`, which some crates require). Always enter the dev shell via `nix develop` so the flake's pinned `rustToolchain` and `shell.packages` are on `PATH`.
+**Use the flake's toolchain, not manually located store binaries.** Do not hunt for compilers or other tools under `/nix/store` directly. Binaries found there may be older than the flake's declared toolchain and lack features needed by dependencies. Always enter the dev shell via `nix develop` so the flake's pinned `rustToolchain` and `shell.packages` are on `PATH`.
 
 **Run build and test commands from the manifest directory.** Commands such as `cargo test`, `cargo clippy`, `npm test`, or `mix test` must be run inside the directory that contains the project manifest (`Cargo.toml`, `package.json`, `mix.exs`, etc.), not from the flake repository root. The root typically has no manifest of its own.
 
 **Declare frequently-run commands as flake shell applications.** Inline commands passed to `nix develop -c '...'` can fail because the dev shell environment is not fully applied to the inline invocation. For commands run regularly, define them as `pkgs.writeShellApplication` entries in `flake.nix` (like the `verify`, `profile`, and `coverage` helpers shown in this project's flake), so they are versioned, reusable, and invocable via `nix develop -c <name>` or `nix run .#<name>`.
 
-**System services might not be running.** `nix develop` provides client libraries and tools, but whether databases, caches, or other daemons are running depends on the project setup — some services may start automatically via process-compose or direnv hooks, others may not. Integration tests that need Postgres, Redis, or similar services should verify the service is reachable before running, and start it manually if needed.
+**System services might not be running.** `nix develop` provides client libraries and tools, but whether databases, caches, or other daemons are running depends on the project setup — some services may start automatically via process-compose or direnv hooks, others may not. Integration tests that need a database, cache, or similar service should verify the service is reachable before running, and start it manually if needed.
 
 **Cross-compilation is declared, not improvised.** If the project compiles for WASM, Android, iOS, or other non-native targets, the target triplets and their linkers must be declared in the flake toolchain configuration. The agent should read the flake's toolchain section to discover available targets rather than installing SDKs manually.
 
 **If it builds in the flake, it ships from the flake.** `nix build` produces immutable store paths. Releases, deployments, and CI should consume these store paths directly, never ad-hoc host builds.
 
 **Keep the project directory free of temporary files.** When writing, testing, or debugging code, any temporary files, scratch work, experiment outputs, or leftovers must be located in a `/tmp` subdirectory (e.g. `/tmp/opencode/...`), never inside the project repository. The project directory must not be polluted with temporary files or artifacts from agent work, testing, or experimentation. If a tool writes outputs by default into the project tree (coverage reports, flamegraphs, build artifacts, etc.), either redirect them to `/tmp` or add them to `.gitignore` and clean them up before finishing.
+
+### Nix Inside the vibe (nixpak) Sandbox
+
+**This section describes your own environment.** The vibe sandboxes defined by `nix/vibe.nix` are nixpak/bubblewrap containers, and the agent process runs inside them. Nix runs there, but not against the host's daemon or the host's store.
+
+**Store layout:**
+
+| Path | What it is |
+| --- | --- |
+| `/nix/store` | The **host** store, bind-mounted **read-only** by nixpak (`bubblewrap.bindEntireStore`) |
+| `/nix/var/nix` | Does not exist in a fresh sandbox; the host's daemon socket is not reachable |
+| `$HOME` | The host's `~/vibe`, writable and persistent - the only place for sandbox-private state |
+
+Because `/nix/var/nix` is absent and no daemon socket exists, Nix's `store = auto` picks the **rootless chroot store** at `$HOME/.local/share/nix/root`: logical prefix `/nix/store`, physical store `$HOME/.local/share/nix/root/nix/store`, database `$HOME/.local/share/nix/root/nix/var/nix/db`. The closures this repo needs are already populated there, so builds land locally instead of hitting the network.
+
+**How to run things:**
+
+- `nix develop --command <cmd>` is the way to run anything. It sets up a mount namespace where `/nix/store` becomes an **overlay** of the host store and the rootless store (`lowerdir=/nix/store:$HOME/.local/share/nix/root/nix/store`), so logical paths resolve and binaries run. It is fast once evaluated (~0.5 s).
+- `nix develop /path/to/flake --command <cmd>` works from any directory; use `nix develop` with no argument inside the flake directory.
+- `nix eval`, `nix build` and `nix run` also work at the top level. `nix build` writes its output into the rootless store, so the logical path `/nix/store/<hash>-...` is **not** reachable outside `nix develop` - only the physical path under `$HOME/.local/share/nix/root/nix/store` is.
+
+**What does not work outside `nix develop`:**
+
+- `nix print-dev-env` succeeds but exports a `PATH` of logical `/nix/store/...` paths that do not exist in the host store, so `cargo` is not found. This is also why `use flake` in `.envrc` is useless here: direnv's builtin `use_flake` runs `eval "$(nix print-dev-env ...)"`, the eval succeeds, and direnv reports success while the exported `PATH` still points at missing paths.
+- `nix print-dev-env` also fails outright when run outside a flake directory (`path '...' does not contain a 'flake.nix'`), so do not use its exit code as a store diagnostic.
+
+**Rules:**
+
+1. Do not bind the host's `/nix/var/nix` into the sandbox. It carries the daemon socket, which would let the sandbox write to the host store and trigger builds as the host user. The owner rejected this exposure explicitly.
+2. Do not try to merge stores from inside the sandbox: there is no `CAP_SYS_ADMIN`, so `mount` fails with `permission denied (are you root?)`. Any such merge has to be prepared on the host and bind-mounted in.
+3. Keep sandbox-private Nix state under `$HOME` (`~/.local/share/nix`, `~/.local/state/nix`), never in `/nix`.
+4. Never create `/nix/var/nix` in the sandbox. If it exists, `store = auto` switches to the plain read-only `/nix/store` and **every** Nix write fails with `error: opening lock file "/nix/store/<hash>-source.lock": Read-only file system` - including `nix develop`. The directory must be absent for the rootless store to be selected.
+5. Do not set `NIX_STORE_DIR` to a path outside `/nix/store`. Nix then resolves the logical prefix to that path, the store contents are not found (`error: path "/nix/store/..." is not in the Nix store`), and binary-cache substituters are skipped for the mismatching `storeDir` (`store-api.cc`: `else if (sub->storeDir != storeDir) continue;`), so the toolchain is built from source.
+6. Diagnose store problems before changing anything:
+
+```console
+$ ls -d /nix/var/nix            # if this exists, the plain read-only store was selected (rule 4)
+$ mount | grep /nix/store       # read-only host bind, plus an overlay inside nix develop
+$ nix store info --json         # store url and version
+```
+
+On the host (outside the sandboxes) Nix uses `nix-daemon` and `nix-direnv`, so `use flake` works normally there.
 
 ### Reproducibility Rules
 

@@ -494,7 +494,11 @@
           SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
           SYSTEM_CERTIFICATE_PATH = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
           VIBE_INSTANCE_ID = sloth.instanceId;
-          NIX_CONFIG = "experimental-features = nix-command flakes";
+          NIX_CONFIG = ''
+            experimental-features = nix-command flakes
+            tarball-ttl = 604800
+            flake-registry =
+          '';
           NIXPKGS_ALLOW_UNFREE = "1";
           NIX_LD = pkgs.stdenv.cc.bintools.dynamicLinker;
           NIX_LD_LIBRARY_PATH = nixLdLibraryPath;

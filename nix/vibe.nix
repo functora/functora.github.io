@@ -265,6 +265,7 @@
       curl
       wget
       git
+      gcc
       ripgrep
       alacritty
       xdg-utils
@@ -490,6 +491,8 @@
       update = prev:
         prev
         // {
+          SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
+          SYSTEM_CERTIFICATE_PATH = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
           VIBE_INSTANCE_ID = sloth.instanceId;
           NIX_CONFIG = "experimental-features = nix-command flakes";
           NIXPKGS_ALLOW_UNFREE = "1";

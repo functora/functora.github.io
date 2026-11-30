@@ -17,11 +17,16 @@ function samePublicLocation(
 export function eventBelongsToLocation(
   pluginLocation: InternalLocation,
   eventLocation: PublicLocation | undefined,
-  sessionLocation: PublicLocation,
+  sessionLocation: PublicLocation | undefined,
 ): boolean {
+  if (
+    sessionLocation !== undefined &&
+    !samePublicLocation(sessionLocation, pluginLocation)
+  ) {
+    return false;
+  }
   return (
-    samePublicLocation(sessionLocation, pluginLocation) &&
-    (eventLocation === undefined ||
-      samePublicLocation(eventLocation, pluginLocation))
+    eventLocation === undefined ||
+    samePublicLocation(eventLocation, pluginLocation)
   );
 }

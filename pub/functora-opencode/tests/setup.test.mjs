@@ -1,0 +1,404 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { setupFunctoraOpencode } from "../dist/setup.js";
+
+const LOCATION = "/tmp/functora-opencode-test";
+
+const config = () => ({
+  notify: { enabled: false, command: "notify-user" },
+  ntfy: {
+    enabled: true,
+    server: "https://ntfy.test",
+    topic: "topic",
+    priority: "default",
+    deeplink: "opencodemobile://session/{sessionID}?project={projectPath}",
+  },
+  events: {},
+  autoContinue: {
+    retry: { initialDelayMs: 5, factor: 2, maxDelayMs: 20 },
+  },
+});
+
+function createHarness({ failSynthetic = 0 } = {}) {
+  const commands = new Map();
+  const queuedEvents = [];
+  const syntheticCalls = [];
+  const requests = [];
+  let eventResolver;
+  let remainingFailures = failSynthetic;
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = async (url, init) => {
+    requests.push({ url: String(url), body: init?.body });
+    return new Response("", { status: 200 });
+  };
+
+  const ctx = {
+    location: {
+      directory: LOCATION,
+      project: {
+        id: "project_test",
+        directory: LOCATION,
+        canonical: LOCATION,
+      },
+    },
+    command: {
+      transform: async (callback) => {
+        callback({
+          add: (definition) => commands.set(definition.name, definition),
+        });
+        return { dispose: async () => {} };
+      },
+    },
+    session: {
+      get: async () => ({ location: { directory: LOCATION } }),
+      synthetic: async (input) => {
+        syntheticCalls.push(input);
+        if (remainingFailures > 0) {
+          remainingFailures -= 1;
+          throw new Error("delivery failed");
+        }
+      },
+    },
+    event: {
+      subscribe: ({ signal } = {}) => ({
+        async *[Symbol.asyncIterator]() {
+          while (!signal?.aborted) {
+            const event = queuedEvents.length
+              ? queuedEvents.shift()
+              : await new Promise((resolve) => {
+                  eventResolver = resolve;
+                  signal?.addEventListener(
+                    "abort",
+                    () => {
+                      eventResolver = undefined;
+                      resolve(undefined);
+                    },
+                    { once: true },
+                  );
+                });
+            if (!event) return;
+            yield event;
+          }
+        },
+      }),
+    },
+  };
+
+  return {
+    ctx,
+    commands,
+    syntheticCalls,
+    requests,
+    emit(event) {
+      if (eventResolver) {
+        const resolve = eventResolver;
+        eventResolver = undefined;
+        resolve(event);
+      } else {
+        queuedEvents.push(event);
+      }
+    },
+    restore() {
+      globalThis.fetch = originalFetch;
+    },
+  };
+}
+
+async function waitUntil(predicate, timeout = 2000) {
+  const deadline = Date.now() + timeout;
+  while (!predicate()) {
+    if (Date.now() >= deadline) {
+      throw new Error("timed out waiting for the expected state");
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+}
+
+async function executeCommand(harness, sessionID, text) {
+  const command = harness.commands.get("auto-continue");
+  assert.ok(command);
+  await command.execute({
+    sessionID,
+    prompt: { text },
+    delivery: "steer",
+  });
+}
+
+const failed = (sessionID) => ({
+  type: "session.execution.failed",
+  data: { sessionID, error: { message: "boom" } },
+});
+
+const succeeded = (sessionID) => ({
+  type: "session.execution.succeeded",
+  data: { sessionID },
+});
+
+const idle = (sessionID) => ({
+  type: "session.idle",
+  data: { sessionID },
+});
+
+const permissionAsked = (sessionID) => ({
+  type: "permission.asked",
+  data: { id: "per_1", sessionID, action: "edit" },
+});
+
+test("registers the auto-continue command", async () => {
+  const harness = createHarness();
+  const cleanup = await setupFunctoraOpencode(harness.ctx, config());
+
+  assert.equal(harness.commands.get("auto-continue")?.name, "auto-continue");
+  await cleanup();
+  harness.restore();
+});
+
+test("does not continue by default", async () => {
+  const harness = createHarness();
+  const cleanup = await setupFunctoraOpencode(harness.ctx, config());
+
+  harness.emit(failed("ses_default"));
+  harness.emit(succeeded("ses_default"));
+  await waitUntil(() => harness.requests.length >= 2);
+
+  assert.deepEqual(harness.syntheticCalls, []);
+  await cleanup();
+  harness.restore();
+});
+
+test("continues an enabled session exactly once", async () => {
+  const harness = createHarness();
+  const cleanup = await setupFunctoraOpencode(harness.ctx, config());
+  await executeCommand(harness, "ses_enabled", "on");
+
+  harness.emit(failed("ses_enabled"));
+  await waitUntil(() => harness.syntheticCalls.length >= 1);
+
+  assert.deepEqual(harness.syntheticCalls, [
+    {
+      sessionID: "ses_enabled",
+      text: "continue",
+      metadata: { source: "functora-opencode" },
+    },
+  ]);
+  await cleanup();
+  harness.restore();
+});
+
+test("does not continue after disabling a session", async () => {
+  const harness = createHarness();
+  const cleanup = await setupFunctoraOpencode(harness.ctx, config());
+  await executeCommand(harness, "ses_disabled", "on");
+  await executeCommand(harness, "ses_disabled", "off");
+
+  harness.emit(failed("ses_disabled"));
+  await waitUntil(() => harness.requests.length >= 1);
+
+  assert.deepEqual(harness.syntheticCalls, []);
+  await cleanup();
+  harness.restore();
+});
+
+test("tracks the mode independently per session", async () => {
+  const harness = createHarness();
+  const cleanup = await setupFunctoraOpencode(harness.ctx, config());
+  await executeCommand(harness, "ses_enabled", "on");
+
+  harness.emit(failed("ses_enabled"));
+  await waitUntil(() => harness.syntheticCalls.length >= 1);
+  harness.emit(failed("ses_disabled"));
+  await waitUntil(() => harness.requests.length >= 1);
+
+  assert.deepEqual(
+    harness.syntheticCalls.map(({ sessionID }) => sessionID),
+    ["ses_enabled"],
+  );
+  await cleanup();
+  harness.restore();
+});
+
+test("clears the mode when a session is deleted", async () => {
+  const harness = createHarness();
+  const cleanup = await setupFunctoraOpencode(harness.ctx, config());
+  await executeCommand(harness, "ses_deleted", "on");
+
+  harness.emit({
+    type: "session.deleted",
+    data: { sessionID: "ses_deleted" },
+  });
+  harness.emit(failed("ses_deleted"));
+  await waitUntil(() => harness.requests.length >= 1);
+
+  assert.deepEqual(harness.syntheticCalls, []);
+  await cleanup();
+  harness.restore();
+});
+
+test("rejects invalid command arguments", async () => {
+  const harness = createHarness();
+  const cleanup = await setupFunctoraOpencode(harness.ctx, config());
+
+  await assert.rejects(
+    executeCommand(harness, "ses_invalid", "maybe"),
+    /auto-continue expects "on" or "off"/,
+  );
+  await cleanup();
+  harness.restore();
+});
+
+test("does not notify while the task auto continues", async () => {
+  const harness = createHarness();
+  const cleanup = await setupFunctoraOpencode(harness.ctx, config());
+  await executeCommand(harness, "ses_auto", "on");
+
+  harness.emit(failed("ses_auto"));
+  await waitUntil(() => harness.syntheticCalls.length >= 1);
+  await waitUntil(() => harness.requests.length >= 0);
+
+  assert.deepEqual(harness.requests, []);
+  await cleanup();
+  harness.restore();
+});
+
+test("notifies when the task finishes", async () => {
+  const harness = createHarness();
+  const cleanup = await setupFunctoraOpencode(harness.ctx, config());
+  await executeCommand(harness, "ses_done", "on");
+
+  harness.emit(succeeded("ses_done"));
+  await waitUntil(() => harness.requests.length >= 1);
+
+  assert.match(harness.requests[0].body, /Finished\./);
+  await cleanup();
+  harness.restore();
+});
+
+test("does not notify twice when the task finishes and goes idle", async () => {
+  const harness = createHarness();
+  const cleanup = await setupFunctoraOpencode(harness.ctx, config());
+
+  harness.emit(succeeded("ses_once"));
+  await waitUntil(() => harness.requests.length >= 1);
+  harness.emit(idle("ses_once"));
+  await waitUntil(() => harness.requests.length >= 1);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  assert.equal(harness.requests.length, 1);
+  await cleanup();
+  harness.restore();
+});
+
+test("notifies when the task waits for user input", async () => {
+  const harness = createHarness();
+  const cleanup = await setupFunctoraOpencode(harness.ctx, config());
+  await executeCommand(harness, "ses_input", "on");
+
+  harness.emit(permissionAsked("ses_input"));
+  await waitUntil(() => harness.requests.length >= 1);
+
+  assert.match(harness.requests[0].body, /edit/);
+  await cleanup();
+  harness.restore();
+});
+
+test("notifies a failure that will not be continued", async () => {
+  const harness = createHarness();
+  const cleanup = await setupFunctoraOpencode(harness.ctx, config());
+
+  harness.emit(failed("ses_failed"));
+  await waitUntil(() => harness.requests.length >= 1);
+
+  assert.match(harness.requests[0].body, /boom/);
+  await cleanup();
+  harness.restore();
+});
+
+test("retries the continuation when the message cannot be sent", async () => {
+  const harness = createHarness({ failSynthetic: 1 });
+  const cleanup = await setupFunctoraOpencode(harness.ctx, config());
+  await executeCommand(harness, "ses_retry", "on");
+
+  harness.emit(failed("ses_retry"));
+  await waitUntil(() => harness.syntheticCalls.length >= 2);
+
+  assert.equal(harness.syntheticCalls.length, 2);
+  assert.deepEqual(
+    harness.syntheticCalls.map(({ text }) => text),
+    ["continue", "continue"],
+  );
+  await cleanup();
+  harness.restore();
+});
+
+test("backs off exponentially between retries", async () => {
+  const harness = createHarness({ failSynthetic: 3 });
+  const cleanup = await setupFunctoraOpencode(harness.ctx, config());
+  await executeCommand(harness, "ses_backoff", "on");
+  const messages = [];
+  const originalError = console.error;
+  console.error = (...args) => messages.push(args.join(" "));
+
+  harness.emit(failed("ses_backoff"));
+  await waitUntil(() => harness.syntheticCalls.length >= 4);
+  console.error = originalError;
+
+  assert.deepEqual(
+    messages
+      .map((message) => /retrying in (\d+)ms/.exec(message)?.[1])
+      .filter((delay) => delay !== undefined),
+    ["5", "10", "20"],
+  );
+  await cleanup();
+  harness.restore();
+});
+
+test("notifies when the task idles after the continuation was disabled", async () => {
+  const harness = createHarness();
+  const cleanup = await setupFunctoraOpencode(harness.ctx, config());
+  await executeCommand(harness, "ses_disabled_idle", "on");
+
+  harness.emit(failed("ses_disabled_idle"));
+  await waitUntil(() => harness.syntheticCalls.length >= 1);
+  await executeCommand(harness, "ses_disabled_idle", "off");
+  harness.emit(idle("ses_disabled_idle"));
+  await waitUntil(() => harness.requests.length >= 1);
+
+  assert.equal(harness.requests.length, 1);
+  await cleanup();
+  harness.restore();
+});
+
+test("stops retrying when auto continuation is disabled", async () => {
+  const harness = createHarness({ failSynthetic: 1 });
+  const cleanup = await setupFunctoraOpencode(harness.ctx, config());
+  await executeCommand(harness, "ses_stop", "on");
+
+  harness.emit(failed("ses_stop"));
+  await waitUntil(() => harness.syntheticCalls.length >= 1);
+  await executeCommand(harness, "ses_stop", "off");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+
+  assert.equal(harness.syntheticCalls.length, 1);
+  await cleanup();
+  harness.restore();
+});
+
+test("does not retry after the session was deleted", async () => {
+  const harness = createHarness({ failSynthetic: 1 });
+  const cleanup = await setupFunctoraOpencode(harness.ctx, config());
+  await executeCommand(harness, "ses_gone", "on");
+
+  harness.emit(failed("ses_gone"));
+  await waitUntil(() => harness.syntheticCalls.length >= 1);
+  harness.emit({
+    type: "session.deleted",
+    data: { sessionID: "ses_gone" },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+
+  assert.equal(harness.syntheticCalls.length, 1);
+  await cleanup();
+  harness.restore();
+});

@@ -4,6 +4,7 @@
     "module": "ESNext",
     "moduleResolution": "bundler",
     "lib": ["ESNext", "DOM"],
+    "types": ["node"],
     "strict": true,
     "noImplicitReturns": true,
     "esModuleInterop": true,

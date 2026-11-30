@@ -97,6 +97,9 @@ export type SessionControl =
       readonly status: "continuation-pending";
     }
   | {
+      readonly status: "continuation-retrying";
+    }
+  | {
       readonly status: "continuation-exhausted";
     }
   | {
@@ -139,23 +142,46 @@ export function suppressSessionContinuation(
   sessionID: string,
 ): SessionControls {
   const current = state.get(sessionID);
-  if (current?.status !== "waiting") {
-    return state;
+  if (current?.status === "waiting") {
+    return updateControl(state, sessionID, {
+      ...current,
+      failure:
+        current.failure.status === "pending"
+          ? { status: "disabled" }
+          : current.failure,
+    });
   }
-  return updateControl(state, sessionID, {
-    ...current,
-    failure:
-      current.failure.status === "pending"
-        ? { status: "disabled" }
-        : current.failure,
-  });
+  if (
+    current?.status === "continuation-pending" ||
+    current?.status === "continuation-retrying"
+  ) {
+    return updateControl(state, sessionID, {
+      status: "continuation-exhausted",
+    });
+  }
+  return state;
 }
 
-export function markContinuationExhausted(
+export function markContinuationRetrying(
   state: SessionControls,
   sessionID: string,
 ): SessionControls {
-  return updateControl(state, sessionID, { status: "continuation-exhausted" });
+  const current = state.get(sessionID);
+  if (current?.status !== "continuation-pending") {
+    return state;
+  }
+  return updateControl(state, sessionID, { status: "continuation-retrying" });
+}
+
+export function markContinuationPending(
+  state: SessionControls,
+  sessionID: string,
+): SessionControls {
+  const current = state.get(sessionID);
+  if (current?.status !== "continuation-retrying") {
+    return state;
+  }
+  return updateControl(state, sessionID, { status: "continuation-pending" });
 }
 
 function addPending(
@@ -179,7 +205,8 @@ function addPending(
         ? current.failure
         : { status: "none" };
   const origin: "execution" | "continuation" =
-    current?.status === "continuation-pending"
+    current?.status === "continuation-pending" ||
+    current?.status === "continuation-retrying"
       ? "continuation"
       : current?.status === "waiting"
         ? current.origin
@@ -298,7 +325,10 @@ function reduceDisabledFailure(
       action: "wait",
     };
   }
-  if (current?.status === "continuation-pending") {
+  if (
+    current?.status === "continuation-pending" ||
+    current?.status === "continuation-retrying"
+  ) {
     return {
       state: updateControl(state, sessionID, {
         status: "continuation-exhausted",
@@ -330,23 +360,6 @@ function reduceDisabledFailure(
   };
 }
 
-export function sessionIDOf(event: ObservedEvent): string {
-  switch (event.type) {
-    case "session.execution.started":
-    case "session.execution.succeeded":
-    case "session.execution.failed":
-    case "session.execution.interrupted":
-    case "session.deleted":
-    case "permission.asked":
-    case "permission.replied":
-    case "form.replied":
-    case "form.cancelled":
-      return event.data.sessionID;
-    case "form.created":
-      return event.data.form.sessionID;
-  }
-}
-
 export function reduceSessionControl(
   state: SessionControls,
   event: ObservedEvent,
@@ -355,11 +368,19 @@ export function reduceSessionControl(
   switch (event.type) {
     case "session.execution.started": {
       const current = state.get(event.data.sessionID);
+      if (current?.status === "continuation-pending") {
+        return { state, action: "stop" };
+      }
+      if (current?.status === "continuation-retrying") {
+        return {
+          state: updateControl(state, event.data.sessionID, {
+            status: "continuation-pending",
+          }),
+          action: "stop",
+        };
+      }
       return {
-        state:
-          current?.status === "continuation-pending"
-            ? state
-            : updateControl(state, event.data.sessionID),
+        state: updateControl(state, event.data.sessionID),
         action: "stop",
       };
     }
@@ -408,7 +429,10 @@ export function reduceSessionControl(
           action: "stop",
         };
       }
-      if (current?.status === "continuation-pending") {
+      if (
+        current?.status === "continuation-pending" ||
+        current?.status === "continuation-retrying"
+      ) {
         return {
           state: updateControl(state, event.data.sessionID, {
             status: "continuation-exhausted",

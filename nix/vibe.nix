@@ -33,30 +33,43 @@
   ];
 
   #
-  # opencode-continue plugin (OpenCode V2 API). Provides a per-session
-  # /auto-continue on|off command and is disabled by default. When enabled, a
-  # failed session continues by injecting the synthetic prompt "continue".
-  # Built deterministically from
-  # local source; @opencode/plugin is provided by the OpenCode host runtime and
-  # must not be vendored.
+  # functora-opencode plugin (OpenCode V2 API). One package that provides the
+  # desktop audio notification, the ntfy.sh mobile notification and the
+  # per-session /auto-continue on|off command. With auto-continue enabled the
+  # notifications only fire when the task finishes or waits for user input, and
+  # a failed "continue" delivery is retried with exponential backoff capped at
+  # one hour.
   #
-  continuePluginVersion = "1.1.0";
+  # The plugin itself is loaded by opencode from the source directory listed in
+  # the global configuration (see the overlay below). This derivation builds
+  # and tests the same sources deterministically; @opencode/plugin is provided
+  # by the OpenCode host runtime and must not be vendored.
+  #
+  functoraOpencodePluginVersion = "1.0.0";
 
-  continuePluginSrc = lib.cleanSourceWith {
-    src = ../pub/opencode-continue;
+  functoraOpencodePluginSrc = lib.cleanSourceWith {
+    src = ../pub/functora-opencode;
     filter = path: _type: let
       name = baseNameOf (toString path);
     in
       name != "dist" && name != "node_modules" && name != "result";
   };
 
-  continuePlugin = pkgs.stdenv.mkDerivation {
-    name = "opencode-continue-${continuePluginVersion}";
-    src = continuePluginSrc;
+  functoraNodeTypesSrc = pkgs.fetchurl {
+    url = "https://registry.npmjs.org/@types/node/-/node-25.2.3.tgz";
+    sha256 = "0h4vwj599h7fwivdj6icmwidbss0c240q37qhpj0z1lif2iqs2qq";
+  };
+
+  functoraOpencodePlugin = pkgs.stdenv.mkDerivation {
+    name = "functora-opencode-${functoraOpencodePluginVersion}";
+    src = functoraOpencodePluginSrc;
     nativeBuildInputs = [pkgs.typescript pkgs.nodejs];
     doCheck = true;
 
     buildPhase = ''
+      mkdir -p node_modules/@types/node
+      ${pkgs.gnutar}/bin/tar -xzf ${functoraNodeTypesSrc} --strip-components=1 \
+        -C node_modules/@types/node
       ${pkgs.typescript}/bin/tsc -p tsconfig.json
     '';
 
@@ -67,58 +80,8 @@
     installPhase = ''
       mkdir -p $out/dist
       cp -r dist/* $out/dist
-      cp package.json $out/package.json
-      printf 'export { default } from "./dist/index.js"\n' > $out/index.js
-    '';
-  };
-
-  #
-  # opencode-ntfy plugin (OpenCode V2 API). A maintained wrapper plugin that
-  # matches on session.execution.succeeded|failed|interrupted +
-  # permission.asked + form.created, filters subagents, and delivers via ntfy.sh.
-  # Built deterministically from local source with a pinned @types/node for the
-  # TypeScript build. @opencode/plugin is provided by the OpenCode host runtime
-  # and must not be vendored.
-  #
-  ntfyPluginVersion = "2.0.0";
-
-  ntfyPluginSrc = ../pub/ntfy-plugin;
-
-  ntfyNodeTypesSrc = pkgs.fetchurl {
-    url = "https://registry.npmjs.org/@types/node/-/node-25.2.3.tgz";
-    sha256 = "0h4vwj599h7fwivdj6icmwidbss0c240q37qhpj0z1lif2iqs2qq";
-  };
-
-  #
-  # Build the opencode-ntfy plugin directory for opencode v2.
-  #
-  # Layout:
-  #   package.json        name + main (no "exports": Bun can not
-  #                       self-resolve a named package, so we fall back to main)
-  #   index.js            shim re-exporting ./dist/index.js
-  #   dist/               compiled TypeScript
-  #   node_modules/@types/node   types only, for the tsc build
-  #   @opencode/plugin is provided by the opencode host runtime and
-  #                       must not be vendored.
-  #
-  ntfyPlugin = pkgs.stdenv.mkDerivation {
-    name = "opencode-notification-ntfy-${ntfyPluginVersion}";
-    src = ntfyPluginSrc;
-    nativeBuildInputs = [pkgs.typescript pkgs.nodejs];
-    doCheck = false;
-
-    buildPhase = ''
-      mkdir -p node_modules/@types/node
-      ${pkgs.gnutar}/bin/tar -xzf ${ntfyNodeTypesSrc} --strip-components=1 \
-        -C node_modules/@types/node
-      ${pkgs.typescript}/bin/tsc
-    '';
-
-    installPhase = ''
-      mkdir -p $out/dist
-      cp -r dist/* $out/dist
-      cp package.json $out/package.json
-      printf 'export { default } from "./dist/index.js"\n' > $out/index.js
+      printf '{"name":"functora-opencode","version":"%s","type":"module","private":true,"exports":{".":"./dist/index.js"}}\n' \
+        "${functoraOpencodePluginVersion}" > $out/package.json
     '';
   };
 
@@ -156,8 +119,18 @@
 
   ntfyPreflight = lib.optionalString ntfyEnabled (requireSecretFile ntfyTopicFile);
 
-  ntfyNotificationJson = pkgs.writeText "notification-ntfy.json" (builtins.toJSON {
-    enabled = true;
+  functoraOpencodeJson = pkgs.writeText "functora-opencode.json" (builtins.toJSON {
+    notify = {
+      enabled = true;
+      command = "notify-user";
+    };
+    ntfy = {
+      enabled = true;
+      server = "https://ntfy.sh";
+      topic = "{file:~/${secretsRelativePath}/NTFY_TOPIC}";
+      priority = "default";
+      deeplink = "opencodemobile://session/{sessionID}?project={projectPath}";
+    };
     events = {
       "session.execution.succeeded" = {enabled = true;};
       "session.execution.failed" = {enabled = true;};
@@ -166,14 +139,13 @@
       "form.created" = {enabled = true;};
       "session.idle" = {enabled = true;};
     };
-    backend = {
-      server = "https://ntfy.sh";
-      topic = "{file:~/${secretsRelativePath}/NTFY_TOPIC}";
+    autoContinue = {
+      retry = {
+        initialDelayMs = 5000;
+        factor = 2;
+        maxDelayMs = 3600000;
+      };
     };
-  });
-
-  opencodePluginConfigJson = pkgs.writeText "opencode-plugins.json" (builtins.toJSON {
-    plugins = lib.optionals ntfyEnabled [ntfyPlugin] ++ [continuePlugin];
   });
 
   opencodePasswordScript = ''
@@ -284,8 +256,7 @@
       #
       # Plugins
       #
-      continuePlugin
-      ntfyPlugin
+      functoraOpencodePlugin
       (writeShellApplication {
         name = "notify-user";
         text = ''
@@ -352,9 +323,6 @@
       hostname = serverHostname;
     }
     + ntfyEgress
-    + ''
-      export OPENCODE_CONFIG="${toString opencodePluginConfigJson}";
-    ''
     + ''
 
       ${opencodePasswordScript}
@@ -475,14 +443,14 @@
             (sloth.concat' sloth.homeDir "/.config/opencode/opencode.jsonc")
           ]
           [
-            (toString ../cfg/opencode-notify)
-            (sloth.concat' sloth.homeDir "/.config/opencode/notify")
+            (toString ../pub/functora-opencode)
+            (sloth.concat' sloth.homeDir "/.config/opencode/functora-opencode")
           ]
         ]
         ++ lib.optionals ntfyEnabled [
           [
-            (toString ntfyNotificationJson)
-            (sloth.concat' sloth.homeDir "/.config/opencode/notification-ntfy.json")
+            (toString functoraOpencodeJson)
+            (sloth.concat' sloth.homeDir "/.config/opencode/functora-opencode.json")
           ]
         ];
     }
@@ -574,7 +542,7 @@ in {
     example = ["/alpha/.git" "/beta.git" "/gamma/docs"];
   };
 
-  options.services.functora.vibeNtfy.enable = lib.mkEnableOption "ntfy.sh push notifications via the opencode-ntfy.sh plugin";
+  options.services.functora.vibeNtfy.enable = lib.mkEnableOption "ntfy.sh push notifications via the functora-opencode plugin";
 
   config = lib.mkMerge [
     {

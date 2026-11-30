@@ -13,6 +13,7 @@ declare module "@opencode/plugin" {
 
   export interface LocationPublicRef {
     readonly directory: string;
+    readonly workspaceID?: string;
   }
 
   export interface PluginCommandInvocation {
@@ -33,6 +34,14 @@ declare module "@opencode/plugin" {
     readonly location?: LocationPublicRef;
   }
 
+  export interface SessionInfo {
+    readonly id?: string;
+    readonly parentID?: string;
+    readonly name?: string;
+    readonly title?: string;
+    readonly location?: LocationPublicRef;
+  }
+
   export interface PluginContext {
     readonly location: LocationInfo;
     readonly command: {
@@ -45,7 +54,7 @@ declare module "@opencode/plugin" {
     readonly session: {
       readonly get: (opts: {
         readonly sessionID: string;
-      }) => Promise<{ readonly location: LocationPublicRef }>;
+      }) => Promise<SessionInfo | null>;
       readonly synthetic: (opts: {
         readonly sessionID: string;
         readonly text: string;
@@ -55,6 +64,7 @@ declare module "@opencode/plugin" {
     readonly event: {
       readonly subscribe: (opts?: {
         readonly signal?: AbortSignal;
+        readonly types?: readonly string[];
       }) => AsyncIterable<PluginEvent>;
     };
   }

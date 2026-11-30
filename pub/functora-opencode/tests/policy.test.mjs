@@ -3,11 +3,12 @@ import test from "node:test";
 
 import {
   isObservedEvent,
-  markContinuationExhausted,
+  markContinuationPending,
+  markContinuationRetrying,
   reduceSessionControl,
-  sessionIDOf,
   suppressSessionContinuation,
 } from "../dist/policy.js";
+import { sessionIDOfData } from "../dist/data.js";
 
 const empty = () => new Map();
 const reduce = (state, event, mode = "enabled") =>
@@ -114,6 +115,32 @@ test("does not continue after disabling while a failure awaits input", () => {
   assert.equal(replied.action, "stop");
 });
 
+test("stops a pending continuation when it is disabled", () => {
+  const failed = reduce(empty(), {
+    type: "session.execution.failed",
+    data: { sessionID: "ses_failed" },
+  });
+  const disabled = suppressSessionContinuation(failed.state, "ses_failed");
+  const laterFailure = reduce(disabled, {
+    type: "session.execution.failed",
+    data: { sessionID: "ses_failed" },
+  });
+
+  assert.equal(disabled.get("ses_failed")?.status, "continuation-exhausted");
+  assert.equal(laterFailure.action, "stop");
+});
+
+test("stops a retrying continuation when it is disabled", () => {
+  const failed = reduce(empty(), {
+    type: "session.execution.failed",
+    data: { sessionID: "ses_failed" },
+  });
+  const retrying = markContinuationRetrying(failed.state, "ses_failed");
+  const disabled = suppressSessionContinuation(retrying, "ses_failed");
+
+  assert.equal(disabled.get("ses_failed")?.status, "continuation-exhausted");
+});
+
 test("continues after re-enabling before a pending-input failure", () => {
   const asked = reduce(empty(), {
     type: "permission.asked",
@@ -151,18 +178,54 @@ test("does not continue again when the continuation attempt fails", () => {
   assert.equal(continuationFailed.action, "stop");
 });
 
-test("does not retry when the continuation request fails", () => {
+test("keeps retrying when the continuation request fails", () => {
   const failed = reduce(empty(), {
     type: "session.execution.failed",
     data: { sessionID: "ses_failed" },
   });
-  const exhausted = markContinuationExhausted(failed.state, "ses_failed");
-  const continuationFailed = reduce(exhausted, {
+  const retrying = markContinuationRetrying(failed.state, "ses_failed");
+  const continuationFailed = reduce(retrying, {
     type: "session.execution.failed",
     data: { sessionID: "ses_failed" },
   });
 
+  assert.equal(retrying.get("ses_failed")?.status, "continuation-retrying");
   assert.equal(continuationFailed.action, "stop");
+  assert.equal(
+    continuationFailed.state.get("ses_failed")?.status,
+    "continuation-exhausted",
+  );
+});
+
+test("returns to pending once the retried continuation is delivered", () => {
+  const failed = reduce(empty(), {
+    type: "session.execution.failed",
+    data: { sessionID: "ses_failed" },
+  });
+  const retrying = markContinuationRetrying(failed.state, "ses_failed");
+  const pending = markContinuationPending(retrying, "ses_failed");
+  const started = reduce(pending, {
+    type: "session.execution.started",
+    data: { sessionID: "ses_failed" },
+  });
+
+  assert.equal(pending.get("ses_failed")?.status, "continuation-pending");
+  assert.equal(started.state.get("ses_failed")?.status, "continuation-pending");
+});
+
+test("treats an execution started during a retry as the continuation", () => {
+  const failed = reduce(empty(), {
+    type: "session.execution.failed",
+    data: { sessionID: "ses_failed" },
+  });
+  const retrying = markContinuationRetrying(failed.state, "ses_failed");
+  const started = reduce(retrying, {
+    type: "session.execution.started",
+    data: { sessionID: "ses_failed" },
+  });
+
+  assert.equal(started.action, "stop");
+  assert.equal(started.state.get("ses_failed")?.status, "continuation-pending");
 });
 
 test("continues a later independently started execution", () => {
@@ -436,14 +499,15 @@ test("continues a later independently started execution after cancellation", () 
     type: "session.execution.started",
     data: { sessionID: "ses_waiting" },
   });
-  const laterFailure = reduce(started.state, {
+  const laterFailed = reduce(started.state, {
     type: "session.execution.failed",
     data: { sessionID: "ses_waiting" },
   });
 
+  assert.equal(cancelled.action, "stop");
   assert.equal(failed.action, "stop");
   assert.equal(started.action, "stop");
-  assert.equal(laterFailure.action, "continue");
+  assert.equal(laterFailed.action, "continue");
 });
 
 test("does not continue again when a pending-input continuation fails", () => {
@@ -506,19 +570,14 @@ test("clears pending input after success or interruption", () => {
 
 test("extracts the session id from every observed event", () => {
   assert.equal(
-    sessionIDOf({
-      type: "form.created",
-      data: {
-        form: { id: "form_1", sessionID: "ses_form" },
-      },
+    sessionIDOfData({
+      form: { id: "form_1", sessionID: "ses_form" },
     }),
     "ses_form",
   );
   assert.equal(
-    sessionIDOf({
-      type: "session.execution.failed",
-      data: { sessionID: "ses_failed" },
-    }),
+    sessionIDOfData({ sessionID: "ses_failed" }),
     "ses_failed",
   );
+  assert.equal(sessionIDOfData(undefined), "");
 });

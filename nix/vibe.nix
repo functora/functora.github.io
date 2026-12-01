@@ -22,7 +22,11 @@
   gpuRoBinds = [
     "/sys/class/drm"
     "/sys/class/kfd/kfd"
+    "/sys/devices/system"
     "/sys/devices/virtual/kfd/kfd"
+  ];
+  gpuDevBinds = [
+    "/dev/kfd"
   ];
   nixLdLibraryPath = lib.makeLibraryPath [
     pkgs.glibc
@@ -453,6 +457,10 @@
             (sloth.concat' sloth.homeDir "/.config/opencode/functora-opencode.json")
           ]
         ];
+    }
+    {
+      path = ["bubblewrap" "bind"];
+      update = prev: prev // {dev = gpuDevBinds;};
     }
     {
       path = ["bubblewrap" "env"];

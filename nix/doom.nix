@@ -23,7 +23,7 @@
   ltp4 = ''"${../bak/doom/ltp4}/Liquid Texture Pack/(Zandronum) Liquid Texture pack V4.0.pk3" "${../bak/doom/ltp4}/Glowing Toxic Texture Pack/LTP V4.0 Glowing Toxic Texture Addon.pk3" "${../bak/doom/ltp4}/Shader Pack/LTP V4.0 Shader pack.pk3" "${../bak/doom/ltp4}/Shader Pack/LTP V4.0 Sky shader addon.pk3"'';
   music_doom = "${../bak/doom/Doom2016_OST.pk3} ${../bak/doom/DOOMIIHellOnEarth_DOOMEternal_OST.pk3}";
   music_juke = ../bak/doom/FerretJukeBoxV1-0.pk3;
-  mkCod = mod: ''"${../bak/doom/cod-full}/(001)_CodV_FileA_BrutalV22test4_FIX.pk3" "${../bak/doom/cod-full}/(001)Addon_gearbox-0.7.3.pk3" ${mod} "${../bak/doom/cod-full}/ZZD_CodV_FileB_Graphics.wad" "${../bak/doom/cod-full}/ZZD_CodV_FileC_MainData.wad"'';
+  mkCod = mod: ''"${../bak/doom/cod-full}/(001)_CodV_FileA_VanillaDOOMver.pk3" "${../bak/doom/cod-full}/(001)Addon_gearbox-0.7.3.pk3" ${mod} "${../bak/doom/cod-full}/ZZD_CodV_FileB_Graphics.wad" "${../bak/doom/cod-full}/ZZD_CodV_FileC_MainData.wad" ${../bak/doom/MegaMonsterMix_V1.3.1.pk3} ${../bak/doom/mk-crits.pk3}'';
   mkDoomSand = {
     name,
     text,
@@ -44,7 +44,7 @@
     tex ? "",
     gfx ? ../bak/doom/CodeFX_v2.55.pk3,
     total ? ../bak/doom/DiamondDragon.pk3,
-    music ? music_doom,
+    music ? ../bak/doom/synth.pk3,
     lights ? ''"${duhd}/1 lights2.wad"'',
     liquid ? ltp4,
     relite ? ../bak/doom/relite_0.7.3b.pk3,
@@ -218,20 +218,23 @@
       }
       // mkDoom {
         tag = "maria";
-        mod = ../bak/doom/DBP_76.wad;
-        music = "";
-        total = ../bak/doom/DB-MariaNoJigoku.pk3;
+        mod = ../bak/doom/DBP_59.wad;
+        dec = "";
+        gfx = "";
+        total = "${../bak/doom/CustomMMMDifficulty_V1.3.pk3} ${../bak/doom/MegaMonsterMix_V1.3.1.pk3} ${../bak/doom/DB-MariaNoJigoku.pk3}";
         liquid = ltp701;
+        relite = "";
         nashgore = ../bak/doom/nashgore.pk3;
         flashlight = "";
       }
       // mkDoom {
         tag = "cod";
         dec = "";
-        total = mkCod ../bak/doom/DBP_74.wad;
-        music = ../bak/doom/synth.pk3;
+        gfx = ../bak/doom/CodeFX_v1.101.pk3;
+        total = mkCod ../bak/doom/DBP_59.wad;
         liquid = ltp701;
         relite = "";
+        nashgore = ../bak/doom/nashgore.pk3;
         flashlight = "";
       }
       // mkDoom {

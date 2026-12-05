@@ -230,8 +230,8 @@
       // mkDoom {
         tag = "cod";
         dec = "";
-        gfx = ../bak/doom/CodeFX_v1.101.pk3;
-        total = mkCod ../bak/doom/DBP_59.wad;
+        gfx = ../bak/doom/barrel.pk3;
+        total = mkCod ../bak/doom/DBP_66_RC3.wad;
         liquid = ltp701;
         relite = "";
         nashgore = ../bak/doom/nashgore.pk3;

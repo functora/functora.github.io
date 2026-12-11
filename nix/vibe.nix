@@ -123,6 +123,51 @@
 
   ntfyPreflight = lib.optionalString ntfyEnabled (requireSecretFile ntfyTopicFile);
 
+  #
+  # The local Strata server. It answers on a Unix socket in its own home
+  # directory (nix/strata.nix owns the socket and declares the options read
+  # here; nix/configuration.nix imports both modules). The server sandbox
+  # mounts that directory inside its own home, under the server's name, and
+  # bridges the socket to a loopback port, which is the endpoint opencode's
+  # provider talks to.
+  #
+  strataEnabled = config.services.functora.strata.enable;
+  strataModel = config.services.functora.strata.model;
+  strataSocketPath = config.services.functora.strata.socketPath;
+  strataSocketDir = builtins.dirOf strataSocketPath;
+  strataProxyPort = 8080;
+  strataProxyUrl = "http://${loopbackAddress}:${toString strataProxyPort}";
+
+  #
+  # The global opencode config of the sandboxes: the repository's config plus
+  # the local Strata provider, which the server sandbox reaches over the
+  # bridge. The repository's file stays free of an endpoint that only exists
+  # inside the sandboxes.
+  #
+  opencodeBaseConfig = builtins.fromJSON (builtins.readFile ../cfg/opencode.json);
+  strataProvider = lib.optionalAttrs strataEnabled {
+    strata = {
+      npm = "@ai-sdk/openai-compatible";
+      name = "strata";
+      options = {
+        baseURL = "${strataProxyUrl}/v1";
+      };
+      models = {
+        ${strataModel} = {
+          name = strataModel;
+        };
+      };
+    };
+  };
+  opencodeConfig = pkgs.writeText "opencode.jsonc" (builtins.toJSON (opencodeBaseConfig
+    // {
+      provider = (opencodeBaseConfig.provider or {}) // strataProvider;
+    }));
+  opencodeConfigPath =
+    if strataEnabled
+    then opencodeConfig
+    else ../cfg/opencode.json;
+
   functoraOpencodeJson = pkgs.writeText "functora-opencode.json" (builtins.toJSON {
     notify = {
       enabled = true;
@@ -175,6 +220,7 @@
     stateDir,
     hostname,
     block ? true,
+    extraCleanup ? "",
   }: let
     upCommand =
       if block
@@ -212,6 +258,7 @@
 
     cleanup() {
       kill "$tailscaled_pid" 2>/dev/null || true
+      ${extraCleanup}
     }
     trap cleanup EXIT
     trap 'cleanup; exit 143' TERM INT
@@ -233,7 +280,7 @@
   '';
 
   mkRuntimeInputs = server:
-    with pkgs; [
+    (with pkgs; [
       (import ./../pub/vi/nix/default.nix {})
       fontconfig
       busybox
@@ -295,7 +342,8 @@
       alejandra
       topiary
       taplo
-    ];
+    ])
+    ++ lib.optionals server [pkgs.socat];
 
   serverHostname = "vibe-server";
   serverStateDir = "$HOME/.local/state/tailscale/server";
@@ -317,14 +365,45 @@
 
   ntfyEgress = lib.optionalString ntfyEnabled proxyExports;
 
+  # The bridge from the Strata socket to the loopback port opencode talks to.
+  # The socket appears when the Strata sandbox starts, which may be after this
+  # one, so the bridge waits for it before it starts.
+  strataBridgeStart = lib.optionalString strataEnabled ''
+    strata_bridge_pid=""
+    strata_bridge_socket="$HOME/${strataSocketPath}"
+    strata_bridge_cleanup() {
+      if [ -n "$strata_bridge_pid" ]; then
+        kill "$strata_bridge_pid" 2>/dev/null || true
+        wait "$strata_bridge_pid" 2>/dev/null || true
+      fi
+    }
+    for ((attempt = 0; attempt < ${toString waitAttempts}; attempt++)); do
+      if [ -S "$strata_bridge_socket" ]; then
+        break
+      fi
+      ${sleepBin} ${waitIntervalSeconds}
+    done
+    if [ -S "$strata_bridge_socket" ]; then
+      socat "TCP-LISTEN:${toString strataProxyPort},bind=${loopbackAddress},reuseaddr,fork" \
+        "UNIX-CONNECT:$strata_bridge_socket" &
+      strata_bridge_pid=$!
+    else
+      echo "vibe: no Strata socket at $strata_bridge_socket; the local provider stays unavailable" >&2
+    fi
+  '';
+
+  strataBridgeCleanup = lib.optionalString strataEnabled "strata_bridge_cleanup";
+
   serverScript =
     secretPreflight serverAuthKeyFile
     + ntfyPreflight
     + serverProxyEnvClear
+    + strataBridgeStart
     + mkTailscaledScript {
       authKeyFile = serverAuthKeyFile;
       stateDir = serverStateDir;
       hostname = serverHostname;
+      extraCleanup = strataBridgeCleanup;
     }
     + ntfyEgress
     + ''
@@ -391,7 +470,7 @@
     ])
     config.services.functora.vibeRelativeRo;
 
-  mkOverlay = sloth: [
+  mkOverlayFor = sloth: server: [
     {
       path = ["fonts" "fonts"];
       update = _:
@@ -443,7 +522,7 @@
             (sloth.concat' sloth.homeDir "/.config/opencode/AGENTS.md")
           ]
           [
-            (toString ../cfg/opencode.json)
+            (toString opencodeConfigPath)
             (sloth.concat' sloth.homeDir "/.config/opencode/opencode.jsonc")
           ]
           [
@@ -455,6 +534,17 @@
           [
             (toString functoraOpencodeJson)
             (sloth.concat' sloth.homeDir "/.config/opencode/functora-opencode.json")
+          ]
+        ];
+    }
+    {
+      path = ["bubblewrap" "bind" "ro"];
+      update = prev:
+        prev
+        ++ lib.optionals (server && strataEnabled) [
+          [
+            (sloth.mkdir (sloth.concat' sloth.homeDir "/${strataSocketDir}"))
+            (sloth.concat' sloth.homeDir "/${strataSocketDir}")
           ]
         ];
     }
@@ -496,7 +586,7 @@
       user = "vibe";
       network = true;
       home = "vibe";
-      inherit mkOverlay;
+      mkOverlay = sloth: mkOverlayFor sloth server;
     };
 
   clientSandbox = mkVibeSandbox {

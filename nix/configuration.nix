@@ -248,6 +248,7 @@ in {
       (import "${(import ./sources.nix {}).home-manager}/nixos")
       (import ./rigtora.nix)
       (import ./vibe.nix)
+      (import ./strata.nix)
       (import ./suntimes.nix)
     ]
     ++ (
@@ -1148,6 +1149,7 @@ in {
       "functora.github.io/.git"
       "rust/.git"
     ];
+    services.functora.strata.enable = lib.mkDefault true;
     #
     # Suntimes
     #

@@ -6,16 +6,16 @@
 }: let
   cfg = config.services.functora.strata;
 
-  strataRevision = "9c5b9e31bb23e99b5849f8fa34ca2e4dc087e9c5";
-  strataNarHash = "sha256-K09a2DSPmbwmLYxJivIHTEupalsVjpxgauicNjstsZ4=";
+  strataRevision = "374418af9bcaa7d2a202e63a29d12ce16f3accf5";
+  strataNarHash = "sha256-QJvJMhO0Mzfg726XISLyvuG9DZ5lJNmvBt8uekvklqQ=";
   strataFlake = builtins.getFlake "tarball+https://github.com/functora/Strata/archive/${strataRevision}.tar.gz?narHash=${strataNarHash}";
   strataSystem = pkgs.stdenv.hostPlatform.system;
-  strataPackage = strataFlake.packages.${strataSystem}.strata;
+  strataPackage = strataFlake.packages.${strataSystem}.strata-obliterated;
 
   # The model the pinned upstream package serves, under the id its Terminal gives it.
   strataModelName = let
     lock = builtins.fromJSON (builtins.readFile "${strataFlake.outPath}/flake.lock");
-    url = lock.nodes.model.locked.url or "";
+    url = lock.nodes."model-obliterated".locked.url or "";
     matched = builtins.match ".*/([^/]+)" url;
   in
     if matched == null
@@ -68,7 +68,6 @@
     trap 'exit 130' INT
 
     bash "${strataPackage}/bin/strata" serve \
-      --config "$XDG_STATE_HOME/strata/nix/strata.json" \
       --host 127.0.0.1 \
       --port 8080 \
       --offline &

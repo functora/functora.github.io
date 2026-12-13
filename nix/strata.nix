@@ -6,8 +6,8 @@
 }: let
   cfg = config.services.functora.strata;
 
-  strataRevision = "374418af9bcaa7d2a202e63a29d12ce16f3accf5";
-  strataNarHash = "sha256-QJvJMhO0Mzfg726XISLyvuG9DZ5lJNmvBt8uekvklqQ=";
+  strataRevision = "f464cd92b7d407e65a9a56bc345e12b9d21983eb";
+  strataNarHash = "sha256-BbnztRetsT0QqDneW+NyJ15fYh/TVHGu3wfp5b7lYrk=";
   strataFlake = builtins.getFlake "tarball+https://github.com/functora/Strata/archive/${strataRevision}.tar.gz?narHash=${strataNarHash}";
   strataSystem = pkgs.stdenv.hostPlatform.system;
   strataPackage = strataFlake.packages.${strataSystem}.strata-obliterated;

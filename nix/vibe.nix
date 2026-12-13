@@ -284,6 +284,9 @@
       (import ./../pub/vi/nix/default.nix {})
       fontconfig
       busybox
+      findutils
+      procps
+      gnutar
       bash
       curl
       wget

@@ -12,16 +12,15 @@
   strataSystem = pkgs.stdenv.hostPlatform.system;
   strataPackage = strataFlake.packages.${strataSystem}.strata-obliterated;
 
-  # The model the pinned upstream package serves, under the id its Terminal gives it.
-  strataModelName = let
+  # The model the pinned upstream package serves, under the id its Terminal gives it. New Strata packages
+  # carry the id themselves; the lock fallback keeps older pinned packages working.
+  strataModel = strataPackage.modelId or (let
     lock = builtins.fromJSON (builtins.readFile "${strataFlake.outPath}/flake.lock");
     url = lock.nodes."model-obliterated".locked.url or "";
     matched = builtins.match ".*/([^/]+)" url;
+    name = if matched == null then "model" else builtins.head matched;
   in
-    if matched == null
-    then "model"
-    else builtins.head matched;
-  strataModel = lib.replaceStrings ["."] ["-"] (lib.toLower (lib.replaceStrings ["_"] ["-"] strataModelName));
+    lib.replaceStrings ["."] ["-"] (lib.toLower (lib.replaceStrings ["_"] ["-"] name)));
 
   # The name of the server's home directory. It is the directory the sandbox
   # that talks to the server mounts inside its own home, so the socket is at

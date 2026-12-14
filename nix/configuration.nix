@@ -741,6 +741,7 @@ in {
         pulsemixer
         neovim
         qute
+        config.services.functora.strata.uiPackage
         fastfetch
         (import ./trimout.nix)
         (import ./pdfmaker.nix)

@@ -60,7 +60,13 @@
               XDG_CACHE_HOME = sloth.concat' sloth.homeDir "/.cache";
               XDG_STATE_HOME = sloth.concat' sloth.homeDir "/.local/state";
               XDG_CONFIG_HOME = sloth.concat' sloth.homeDir "/.config";
+              XDG_RUNTIME_DIR = sloth.runtimeDir;
+              QT_QPA_PLATFORM = "wayland";
+              WAYLAND_DISPLAY = sloth.envOr "WAYLAND_DISPLAY" "wayland-0";
               ALSA_PLUGIN_DIR = "${pkgs.alsa-plugins}/lib/alsa-lib";
+              WLR_NO_HARDWARE_CURSORS = "1";
+              ROC_ENABLE_PRE_VEGA = "1";
+              NIXOS_OZONE_WL = "1";
             };
             bind.ro = [
               [(toString passwd) "/etc/passwd"]

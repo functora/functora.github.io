@@ -14,26 +14,33 @@
 
   # The model the pinned upstream package serves, under the id its Terminal gives it. New Strata packages
   # carry the id themselves; the lock fallback keeps older pinned packages working.
-  strataModel = strataPackage.modelId or (let
-    lock = builtins.fromJSON (builtins.readFile "${strataFlake.outPath}/flake.lock");
-    url = lock.nodes."model-obliterated".locked.url or "";
-    matched = builtins.match ".*/([^/]+)" url;
-    name = if matched == null then "model" else builtins.head matched;
-  in
-    lib.replaceStrings ["."] ["-"] (lib.toLower (lib.replaceStrings ["_"] ["-"] name)));
+  strataModel =
+    strataPackage.modelId or (let
+      lock = builtins.fromJSON (builtins.readFile "${strataFlake.outPath}/flake.lock");
+      url = lock.nodes."model-obliterated".locked.url or "";
+      matched = builtins.match ".*/([^/]+)" url;
+      name =
+        if matched == null
+        then "model"
+        else builtins.head matched;
+    in
+      lib.replaceStrings ["."] ["-"] (lib.toLower (lib.replaceStrings ["_"] ["-"] name)));
 
-  # The name of the server's home directory. It is the directory the sandbox
-  # that talks to the server mounts inside its own home, so the socket is at
-  # the same place for both sides.
+  # The name of the server's home directory. The server and UI sandboxes share
+  # it, while other sandboxes mount it inside their own home under the
+  # server's name.
   homeName = "strata";
 
   # The socket the server answers on. It lives in the server's home directory,
   # the one place the sandbox writes to, so the socket needs no bind of its
-  # own. The sandbox that talks to the server reaches it by mounting that
-  # directory inside its own home, under the server's name, where the socket
-  # sits among the server's files.
+  # own.
   socketName = "strata.sock";
   socketPath = "${homeName}/${socketName}";
+
+  uiProxyPort = 8080;
+  uiProxyUrl = "http://127.0.0.1:${toString uiProxyPort}";
+  uiSocketWaitAttempts = 300;
+  uiHealthWaitAttempts = 30;
 
   gpuRoBinds = [
     "/sys/class/drm"
@@ -78,6 +85,63 @@
     wait -n "$strata_pid" "$bridge_pid"
   '';
 
+  strataUiScript = ''
+    strata_socket="$HOME/${socketName}"
+    strata_ui_bridge_pid=""
+    strata_ui_browser_pid=""
+
+    cleanup() {
+      if [ -n "$strata_ui_bridge_pid" ]; then
+        kill "$strata_ui_bridge_pid" 2>/dev/null || true
+        wait "$strata_ui_bridge_pid" 2>/dev/null || true
+      fi
+    }
+
+    stop() {
+      if [ -n "$strata_ui_browser_pid" ]; then
+        kill "$strata_ui_browser_pid" 2>/dev/null || true
+        wait "$strata_ui_browser_pid" 2>/dev/null || true
+      fi
+      exit "$1"
+    }
+
+    trap cleanup EXIT
+    trap 'stop 143' TERM
+    trap 'stop 130' INT
+
+    for ((attempt = 0; attempt < ${toString uiSocketWaitAttempts}; attempt++)); do
+      if [ -S "$strata_socket" ]; then
+        break
+      fi
+      sleep 0.1
+    done
+    if [ ! -S "$strata_socket" ]; then
+      echo "strata-ui: no Strata socket at $strata_socket" >&2
+      exit 1
+    fi
+
+    socat "TCP-LISTEN:${toString uiProxyPort},bind=127.0.0.1,reuseaddr,fork" \
+      "UNIX-CONNECT:$strata_socket" &
+    strata_ui_bridge_pid=$!
+
+    strata_ui_ready=0
+    for ((attempt = 0; attempt < ${toString uiHealthWaitAttempts}; attempt++)); do
+      if curl --fail --silent --max-time 1 "${uiProxyUrl}/health" >/dev/null 2>&1; then
+        strata_ui_ready=1
+        break
+      fi
+      sleep 0.1
+    done
+    if [ "$strata_ui_ready" -ne 1 ]; then
+      echo "strata-ui: the Strata service at $strata_socket did not become ready" >&2
+      exit 1
+    fi
+
+    ${pkgs.qutebrowser}/bin/qutebrowser -C ${../cfg/qutebrowser.py} "${uiProxyUrl}/" &
+    strata_ui_browser_pid=$!
+    wait "$strata_ui_browser_pid"
+  '';
+
   # The upstream package brings the engine, the ROCm 5.7 it was compiled against, the Python runtime,
   # the tokenizer and the model: its closure is what the sandbox binds. bash and coreutils are what the
   # upstream wrapper needs (its shebang is /usr/bin/env bash; it calls dirname, readlink and mkdir), and
@@ -86,6 +150,14 @@
     strataPackage
     pkgs.bash
     pkgs.coreutils
+    pkgs.socat
+  ];
+
+  strataUiRuntimeInputs = [
+    pkgs.qutebrowser
+    pkgs.bash
+    pkgs.coreutils
+    pkgs.curl
     pkgs.socat
   ];
 
@@ -123,6 +195,18 @@
     }
   ];
 
+  strataUiOverlay = sloth: [
+    {
+      path = ["bubblewrap"];
+      update = prev:
+        prev
+        // {
+          clearEnv = true;
+          bindEntireStore = false;
+        };
+    }
+  ];
+
   strataSandbox = import ./bubble.nix {
     inherit pkgs;
     name = "strata";
@@ -132,6 +216,20 @@
     home = homeName;
     network = false;
     inherit mkOverlay;
+    mkExtend = _: {
+      dbus.enable = false;
+    };
+  };
+
+  strataUiSandbox = import ./bubble.nix {
+    inherit pkgs;
+    name = "strata-ui";
+    text = strataUiScript;
+    runtimeInputs = strataUiRuntimeInputs;
+    user = homeName;
+    home = homeName;
+    network = false;
+    mkOverlay = strataUiOverlay;
     mkExtend = _: {
       dbus.enable = false;
     };
@@ -153,8 +251,17 @@ in {
       readOnly = true;
       description = ''
         The Unix socket the server is reached through, as a path relative to
-        the home directory of the sandbox that talks to it: the server's home
-        directory is mounted there under the server's name.
+        the home directory of a sandbox that mounts the server's home under the
+        server's name. The UI shares the server's home instead.
+      '';
+    };
+
+    uiPackage = lib.mkOption {
+      type = lib.types.package;
+      readOnly = true;
+      description = ''
+        Offline sandbox derivation providing bin/strata-ui. The browser reaches
+        the Strata web UI through the server's mounted Unix socket.
       '';
     };
   };
@@ -163,6 +270,7 @@ in {
     {
       services.functora.strata.model = strataModel;
       services.functora.strata.socketPath = socketPath;
+      services.functora.strata.uiPackage = strataUiSandbox;
     }
     (lib.mkIf cfg.enable {
       systemd.user.services.strata = {

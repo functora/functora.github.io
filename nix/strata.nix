@@ -37,20 +37,17 @@
   socketName = "strata.sock";
   socketPath = "${homeName}/${socketName}";
 
-  uiProxyPort = 8080;
-  uiProxyUrl = "http://127.0.0.1:${toString uiProxyPort}";
+  apiAddress = "127.0.0.1";
+  apiPort = 8080;
+  apiRootURL = "http://${apiAddress}:${toString apiPort}";
+  apiBaseURL = "${apiRootURL}/v1";
+
+  # The pinned upstream package starts the engine with --max-context 32768.
+  contextLimit = strataPackage.contextLimit or 32768;
   uiSocketWaitAttempts = 300;
   uiHealthWaitAttempts = 30;
 
-  gpuRoBinds = [
-    "/sys/class/drm"
-    "/sys/class/kfd/kfd"
-    "/sys/devices/system"
-    "/sys/devices/virtual/kfd/kfd"
-  ];
-  gpuDevBinds = [
-    "/dev/kfd"
-  ];
+  gpu = import ./gpu.nix;
 
   strataScript = ''
     umask 077
@@ -74,12 +71,12 @@
     trap 'exit 130' INT
 
     bash "${strataPackage}/bin/strata" serve \
-      --host 127.0.0.1 \
-      --port 8080 \
+      --host ${apiAddress} \
+      --port ${toString apiPort} \
       --offline &
     strata_pid=$!
 
-    socat "UNIX-LISTEN:$strata_socket,fork,mode=0600,unlink-early" "TCP:127.0.0.1:8080" &
+    socat "UNIX-LISTEN:$strata_socket,fork,mode=0600,unlink-early" "TCP:${apiAddress}:${toString apiPort}" &
     bridge_pid=$!
 
     wait -n "$strata_pid" "$bridge_pid"
@@ -120,13 +117,13 @@
       exit 1
     fi
 
-    socat "TCP-LISTEN:${toString uiProxyPort},bind=127.0.0.1,reuseaddr,fork" \
+    socat "TCP-LISTEN:${toString apiPort},bind=${apiAddress},reuseaddr,fork" \
       "UNIX-CONNECT:$strata_socket" &
     strata_ui_bridge_pid=$!
 
     strata_ui_ready=0
     for ((attempt = 0; attempt < ${toString uiHealthWaitAttempts}; attempt++)); do
-      if curl --fail --silent --max-time 1 "${uiProxyUrl}/health" >/dev/null 2>&1; then
+      if curl --fail --silent --max-time 1 "${apiRootURL}/health" >/dev/null 2>&1; then
         strata_ui_ready=1
         break
       fi
@@ -137,7 +134,7 @@
       exit 1
     fi
 
-    ${pkgs.qutebrowser}/bin/qutebrowser -C ${../cfg/qutebrowser.py} "${uiProxyUrl}/" &
+    ${pkgs.qutebrowser}/bin/qutebrowser -C ${../cfg/qutebrowser.py} "${apiRootURL}/" &
     strata_ui_browser_pid=$!
     wait "$strata_ui_browser_pid"
   '';
@@ -178,11 +175,11 @@
       path = ["bubblewrap" "bind" "ro"];
       update = prev:
         prev
-        ++ gpuRoBinds;
+        ++ gpu.roBinds;
     }
     {
       path = ["bubblewrap" "bind"];
-      update = prev: prev // {dev = gpuDevBinds;};
+      update = prev: prev // {dev = [gpu.devices.kfd];};
     }
     {
       path = ["bubblewrap"];
@@ -246,6 +243,40 @@ in {
       '';
     };
 
+    apiAddress = lib.mkOption {
+      type = lib.types.str;
+      readOnly = true;
+      description = ''
+        The loopback address where sandboxed consumers reach the Strata API.
+      '';
+    };
+
+    apiPort = lib.mkOption {
+      type = lib.types.port;
+      readOnly = true;
+      description = ''
+        The loopback TCP port where sandboxed consumers reach the
+        OpenAI-compatible Strata API. The server and each consumer use separate
+        network namespaces, so the same port can be exposed in each.
+      '';
+    };
+
+    apiBaseURL = lib.mkOption {
+      type = lib.types.str;
+      readOnly = true;
+      description = ''
+        The OpenAI-compatible API base URL used by sandboxed consumers.
+      '';
+    };
+
+    contextLimit = lib.mkOption {
+      type = lib.types.ints.positive;
+      readOnly = true;
+      description = ''
+        The context window served by the pinned Strata model.
+      '';
+    };
+
     socketPath = lib.mkOption {
       type = lib.types.str;
       readOnly = true;
@@ -253,6 +284,14 @@ in {
         The Unix socket the server is reached through, as a path relative to
         the home directory of a sandbox that mounts the server's home under the
         server's name. The UI shares the server's home instead.
+      '';
+    };
+
+    package = lib.mkOption {
+      type = lib.types.package;
+      readOnly = true;
+      description = ''
+        Offline sandbox derivation providing bin/strata.
       '';
     };
 
@@ -269,7 +308,12 @@ in {
   config = lib.mkMerge [
     {
       services.functora.strata.model = strataModel;
+      services.functora.strata.apiAddress = apiAddress;
+      services.functora.strata.apiPort = apiPort;
+      services.functora.strata.apiBaseURL = apiBaseURL;
+      services.functora.strata.contextLimit = contextLimit;
       services.functora.strata.socketPath = socketPath;
+      services.functora.strata.package = strataSandbox;
       services.functora.strata.uiPackage = strataUiSandbox;
     }
     (lib.mkIf cfg.enable {
@@ -277,7 +321,7 @@ in {
         description = "Sandboxed Strata inference server on a local Unix socket";
         wantedBy = ["default.target"];
         serviceConfig = {
-          ExecStart = "${strataSandbox}/bin/strata";
+          ExecStart = "${cfg.package}/bin/strata";
           Restart = "always";
           RestartSec = 5;
           NoNewPrivileges = true;

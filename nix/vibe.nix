@@ -19,15 +19,7 @@
   unst = import ./nixpkgs-unstable.nix;
   agentsMd = ../AGENTS.md;
   nixLd = pkgs.nix-ld;
-  gpuRoBinds = [
-    "/sys/class/drm"
-    "/sys/class/kfd/kfd"
-    "/sys/devices/system"
-    "/sys/devices/virtual/kfd/kfd"
-  ];
-  gpuDevBinds = [
-    "/dev/kfd"
-  ];
+  gpu = import ./gpu.nix;
   nixLdLibraryPath = lib.makeLibraryPath [
     pkgs.glibc
     pkgs.stdenv.cc.cc.lib
@@ -126,47 +118,31 @@
   #
   # The local Strata server. It answers on a Unix socket in its own home
   # directory (nix/strata.nix owns the socket and declares the options read
-  # here; nix/configuration.nix imports both modules). The server sandbox
-  # mounts that directory inside its own home, under the server's name, and
-  # bridges the socket to a loopback port, which is the endpoint opencode's
-  # provider talks to.
+  # here; nix/configuration.nix imports both modules). The Vibe server sandbox
+  # mounts that directory under the Strata server's name and bridges the socket
+  # to a loopback port, which is the endpoint opencode's provider talks to.
   #
-  strataEnabled = config.services.functora.strata.enable;
-  strataModel = config.services.functora.strata.model;
-  strataSocketPath = config.services.functora.strata.socketPath;
+  strata = config.services.functora.strata;
+  strataSocketPath = strata.socketPath;
   strataSocketDir = builtins.dirOf strataSocketPath;
-  strataProxyPort = 8080;
-  strataProxyUrl = "http://${loopbackAddress}:${toString strataProxyPort}";
 
   #
-  # The global opencode config of the sandboxes: the repository's config plus
-  # the local Strata provider, which the server sandbox reaches over the
-  # bridge. The repository's file stays free of an endpoint that only exists
-  # inside the sandboxes.
+  # The global opencode config of the sandboxes. nix/opencode-config.nix owns
+  # the complete configuration; provider endpoints come from the modules that
+  # own the corresponding services.
   #
-  opencodeBaseConfig = builtins.fromJSON (builtins.readFile ../cfg/opencode.json);
-  strataProvider = lib.optionalAttrs strataEnabled {
-    strata = {
-      npm = "@ai-sdk/openai-compatible";
-      name = "strata";
-      options = {
-        baseURL = "${strataProxyUrl}/v1";
-      };
-      models = {
-        ${strataModel} = {
-          name = strataModel;
-        };
-      };
-    };
-  };
-  opencodeConfig = pkgs.writeText "opencode.jsonc" (builtins.toJSON (opencodeBaseConfig
-    // {
-      provider = (opencodeBaseConfig.provider or {}) // strataProvider;
-    }));
-  opencodeConfigPath =
-    if strataEnabled
-    then opencodeConfig
-    else ../cfg/opencode.json;
+  llamaCppBaseURL = "http://localhost:${toString config.services.llama-cpp.port}";
+  opencodeConfig = pkgs.writeText "opencode.jsonc" (builtins.toJSON (import ./opencode-config.nix {
+    inherit llamaCppBaseURL;
+    strata =
+      if strata.enable
+      then {
+        model = strata.model;
+        baseURL = strata.apiBaseURL;
+        contextLimit = strata.contextLimit;
+      }
+      else null;
+  }));
 
   functoraOpencodeJson = pkgs.writeText "functora-opencode.json" (builtins.toJSON {
     notify = {
@@ -371,7 +347,7 @@
   # The bridge from the Strata socket to the loopback port opencode talks to.
   # The socket appears when the Strata sandbox starts, which may be after this
   # one, so the bridge waits for it before it starts.
-  strataBridgeStart = lib.optionalString strataEnabled ''
+  strataBridgeStart = lib.optionalString strata.enable ''
     strata_bridge_pid=""
     strata_bridge_socket="$HOME/${strataSocketPath}"
     strata_bridge_cleanup() {
@@ -387,7 +363,7 @@
       ${sleepBin} ${waitIntervalSeconds}
     done
     if [ -S "$strata_bridge_socket" ]; then
-      socat "TCP-LISTEN:${toString strataProxyPort},bind=${loopbackAddress},reuseaddr,fork" \
+      socat "TCP-LISTEN:${toString strata.apiPort},bind=${strata.apiAddress},reuseaddr,fork" \
         "UNIX-CONNECT:$strata_bridge_socket" &
       strata_bridge_pid=$!
     else
@@ -395,7 +371,7 @@
     fi
   '';
 
-  strataBridgeCleanup = lib.optionalString strataEnabled "strata_bridge_cleanup";
+  strataBridgeCleanup = lib.optionalString strata.enable "strata_bridge_cleanup";
 
   serverScript =
     secretPreflight serverAuthKeyFile
@@ -489,7 +465,7 @@
       path = ["bubblewrap" "bind" "ro"];
       update = prev:
         prev
-        ++ gpuRoBinds
+        ++ gpu.roBinds
         ++ mkRoBinds sloth
         ++ [
           "/bin/sh"
@@ -525,7 +501,7 @@
             (sloth.concat' sloth.homeDir "/.config/opencode/AGENTS.md")
           ]
           [
-            (toString opencodeConfigPath)
+            (toString opencodeConfig)
             (sloth.concat' sloth.homeDir "/.config/opencode/opencode.jsonc")
           ]
           [
@@ -544,7 +520,7 @@
       path = ["bubblewrap" "bind" "ro"];
       update = prev:
         prev
-        ++ lib.optionals (server && strataEnabled) [
+        ++ lib.optionals (server && strata.enable) [
           [
             (sloth.mkdir (sloth.concat' sloth.homeDir "/${strataSocketDir}"))
             (sloth.concat' sloth.homeDir "/${strataSocketDir}")
@@ -553,7 +529,7 @@
     }
     {
       path = ["bubblewrap" "bind"];
-      update = prev: prev // {dev = gpuDevBinds;};
+      update = prev: prev // {dev = [gpu.devices.kfd];};
     }
     {
       path = ["bubblewrap" "env"];

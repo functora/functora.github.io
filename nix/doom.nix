@@ -231,7 +231,7 @@
         tag = "cod";
         dec = "";
         gfx = ../bak/doom/barrel.pk3;
-        total = mkCod ../bak/doom/DBP_66_RC3.wad;
+        total = mkCod ../bak/doom/DBP_71.wad;
         liquid = ltp701;
         relite = "";
         nashgore = ../bak/doom/nashgore.pk3;

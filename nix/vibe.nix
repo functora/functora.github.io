@@ -482,22 +482,6 @@
           (sloth.concat' sloth.homeDir "/.config/nvim/coc-settings.json")
           [
             (toString agentsMd)
-            (sloth.concat' sloth.homeDir "/.qwen/QWEN.md")
-          ]
-          [
-            (toString agentsMd)
-            (sloth.concat' sloth.homeDir "/.codex/AGENTS.md")
-          ]
-          [
-            (toString agentsMd)
-            (sloth.concat' sloth.homeDir "/.gemini/GEMINI.md")
-          ]
-          [
-            (toString agentsMd)
-            (sloth.concat' sloth.homeDir "/.claude/CLAUDE.md")
-          ]
-          [
-            (toString agentsMd)
             (sloth.concat' sloth.homeDir "/.config/opencode/AGENTS.md")
           ]
           [

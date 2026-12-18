@@ -1150,7 +1150,7 @@ in {
       "functora.github.io/.git"
       "rust/.git"
     ];
-    services.functora.strata.enable = lib.mkDefault true;
+    services.functora.strata.enable = lib.mkDefault false;
     services.functora.omniroute.enable = lib.mkDefault true;
     #
     # Suntimes

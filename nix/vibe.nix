@@ -91,6 +91,7 @@
   sleepBin = "${pkgs.coreutils}/bin/sleep";
   waitAttempts = 100;
   waitIntervalSeconds = "0.1";
+  omnirouteReadyTimeoutSeconds = 120;
   tailscaleUpTimeout = "60s";
 
   secretsRelativePath = ".config/vibe/secrets";
@@ -127,6 +128,20 @@
   strataSocketDir = builtins.dirOf strataSocketPath;
 
   #
+  # The local OmniRoute gateway. It answers on a Unix socket in its dedicated
+  # host runtime directory (nix/omniroute.nix owns the socket and declares the
+  # options read here; nix/configuration.nix imports both modules). The Vibe
+  # server sandbox mounts only that runtime directory at a dedicated consumer
+  # path and bridges the socket to a loopback port, which is the endpoint
+  # opencode's provider talks to. The gateway database and credentials stay
+  # outside this sandbox.
+  #
+  omniroute = config.services.functora.omniroute;
+  omnirouteRuntimePath = omniroute.runtimePath;
+  omnirouteSocketPath = omniroute.socketPath;
+  omnirouteSocketDir = builtins.dirOf omnirouteSocketPath;
+
+  #
   # The global opencode config of the sandboxes. nix/opencode-config.nix owns
   # the complete configuration; provider endpoints come from the modules that
   # own the corresponding services.
@@ -140,6 +155,17 @@
         model = strata.model;
         baseURL = strata.apiBaseURL;
         contextLimit = strata.contextLimit;
+      }
+      else null;
+    omniroute =
+      if omniroute.enable
+      then {
+        model = omniroute.model;
+        baseURL = omniroute.apiBaseURL;
+        discovery =
+          if builtins.compareVersions unst.opencode.version "2.6.0" >= 0
+          then {format = "openai";}
+          else null;
       }
       else null;
   }));
@@ -373,16 +399,55 @@
 
   strataBridgeCleanup = lib.optionalString strata.enable "strata_bridge_cleanup";
 
+  # The bridge from the OmniRoute socket to the loopback port opencode talks
+  # to. The gateway may start after this service, so readiness is checked
+  # through the socket before opencode starts. The listener itself is kept
+  # running: a gateway restart replaces the socket inode at the same path and
+  # later connections use the new one.
+  omnirouteBridgeStart = lib.optionalString omniroute.enable ''
+    omniroute_bridge_pid=""
+    omniroute_bridge_socket="$HOME/${omnirouteSocketPath}"
+    omniroute_bridge_cleanup() {
+      if [ -n "$omniroute_bridge_pid" ]; then
+        kill "$omniroute_bridge_pid" 2>/dev/null || true
+        wait "$omniroute_bridge_pid" 2>/dev/null || true
+      fi
+    }
+
+    omniroute_ready_deadline=$(($(date +%s) + ${toString omnirouteReadyTimeoutSeconds}))
+    omniroute_ready=0
+    while [ "$(date +%s)" -le "$omniroute_ready_deadline" ]; do
+      if [ -S "$omniroute_bridge_socket" ] \
+        && curl --fail --silent --max-time 1 \
+          --unix-socket "$omniroute_bridge_socket" \
+          "${omniroute.apiRootURL}/healthz" >/dev/null 2>&1; then
+        omniroute_ready=1
+        break
+      fi
+      sleep 0.1
+    done
+    if [ "$omniroute_ready" -ne 1 ]; then
+      echo "vibe: OmniRoute did not become ready at $omniroute_bridge_socket; the local provider stays unavailable for now" >&2
+    fi
+
+    socat "TCP-LISTEN:${toString omniroute.apiPort},bind=${omniroute.apiAddress},reuseaddr,fork" \
+      "UNIX-CONNECT:$omniroute_bridge_socket" &
+    omniroute_bridge_pid=$!
+  '';
+
+  omnirouteBridgeCleanup = lib.optionalString omniroute.enable "omniroute_bridge_cleanup";
+
   serverScript =
     secretPreflight serverAuthKeyFile
     + ntfyPreflight
     + serverProxyEnvClear
     + strataBridgeStart
+    + omnirouteBridgeStart
     + mkTailscaledScript {
       authKeyFile = serverAuthKeyFile;
       stateDir = serverStateDir;
       hostname = serverHostname;
-      extraCleanup = strataBridgeCleanup;
+      extraCleanup = lib.concatStringsSep "\n" [strataBridgeCleanup omnirouteBridgeCleanup];
     }
     + ntfyEgress
     + ''
@@ -509,6 +574,12 @@
             (sloth.mkdir (sloth.concat' sloth.homeDir "/${strataSocketDir}"))
             (sloth.concat' sloth.homeDir "/${strataSocketDir}")
           ]
+        ]
+        ++ lib.optionals (server && omniroute.enable) [
+          [
+            (sloth.mkdir (sloth.concat' sloth.homeDir "/${omnirouteRuntimePath}"))
+            (sloth.concat' sloth.homeDir "/${omnirouteSocketDir}")
+          ]
         ];
     }
     {
@@ -622,6 +693,12 @@ in {
           LockPersonality = true;
           RestrictRealtime = true;
         };
+      };
+    })
+    (lib.mkIf (config.services.functora.vibeServer.enable && omniroute.enable) {
+      systemd.user.services.vibe-server = {
+        after = ["omniroute.service"];
+        wants = ["omniroute.service"];
       };
     })
   ];

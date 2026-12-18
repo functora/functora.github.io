@@ -249,6 +249,7 @@ in {
       (import ./rigtora.nix)
       (import ./vibe.nix)
       (import ./strata.nix)
+      (import ./omniroute.nix)
       (import ./suntimes.nix)
     ]
     ++ (
@@ -742,6 +743,7 @@ in {
         neovim
         qute
         config.services.functora.strata.uiPackage
+        config.services.functora.omniroute.uiPackage
         fastfetch
         (import ./trimout.nix)
         (import ./pdfmaker.nix)
@@ -1151,6 +1153,7 @@ in {
       "rust/.git"
     ];
     services.functora.strata.enable = lib.mkDefault true;
+    services.functora.omniroute.enable = lib.mkDefault true;
     #
     # Suntimes
     #

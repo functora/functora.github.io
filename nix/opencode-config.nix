@@ -1,6 +1,7 @@
 {
   llamaCppBaseURL,
   strata ? null,
+  omniroute ? null,
 }: let
   openAiCompatiblePackage = "@opencode/ai/providers/openai-compatible";
   max = left: right:
@@ -53,59 +54,87 @@
   strataTestedOutputLimit = 4096;
   strataLowReasoningBudget = 2048;
   strataExtendedReasoningBudget = 4096;
-in
-  baseConfig
-  // (
+
+  strataProvider =
     if strata == null
-    then {}
+    then null
     else let
       outputLimit = max strataTestedOutputLimit (strata.contextLimit / 8);
       inputLimit = max 1024 (strata.contextLimit - outputLimit);
     in {
-      providers =
-        baseConfig.providers
-        // {
-          strata = {
-            package = openAiCompatiblePackage;
-            name = "Strata (local)";
-            settings = {
-              baseURL = strata.baseURL;
-              apiKey = "strata-local";
-            };
-            models = {
-              ${strata.model} = {
-                name = "Inkling-2-Mini (Strata, local)";
-                type = "chat";
-                capabilities = {
-                  tools = true;
-                  input = ["text"];
-                  output = ["text"];
-                  reasoning.supported = false;
-                };
-                compatibility.reasoningField = "reasoning_content";
-                variants = [
-                  {
-                    id = "low";
-                    settings.reasoningEffort = "low";
-                    body.reasoning_budget_tokens = strataLowReasoningBudget;
-                  }
-                  {
-                    id = "none";
-                    body.reasoning_effort = "none";
-                  }
-                  {
-                    id = "budget";
-                    body.reasoning_budget_tokens = strataExtendedReasoningBudget;
-                  }
-                ];
-                limit = {
-                  context = strata.contextLimit;
-                  input = inputLimit;
-                  output = outputLimit;
-                };
-              };
-            };
+      package = openAiCompatiblePackage;
+      name = "Strata (local)";
+      settings = {
+        baseURL = strata.baseURL;
+        apiKey = "strata-local";
+      };
+      models = {
+        ${strata.model} = {
+          name = "Inkling-2-Mini (Strata, local)";
+          type = "chat";
+          capabilities = {
+            tools = true;
+            input = ["text"];
+            output = ["text"];
+            reasoning.supported = false;
+          };
+          compatibility.reasoningField = "reasoning_content";
+          variants = [
+            {
+              id = "low";
+              settings.reasoningEffort = "low";
+              body.reasoning_budget_tokens = strataLowReasoningBudget;
+            }
+            {
+              id = "none";
+              body.reasoning_effort = "none";
+            }
+            {
+              id = "budget";
+              body.reasoning_budget_tokens = strataExtendedReasoningBudget;
+            }
+          ];
+          limit = {
+            context = strata.contextLimit;
+            input = inputLimit;
+            output = outputLimit;
           };
         };
-    }
-  )
+      };
+    };
+
+  omnirouteProvider =
+    if omniroute == null
+    then null
+    else
+      {
+        package = openAiCompatiblePackage;
+        name = "OmniRoute (local)";
+        # Leave apiKey unset. OpenCode treats a configured provider without
+        # credentials as keyless and passes `false` to the provider package,
+        # so no ambient key is read and no Authorization header is sent.
+        settings = {
+          baseURL = omniroute.baseURL;
+        };
+        models = mkModels [omniroute.model];
+      }
+      // (
+        if omniroute.discovery == null
+        then {}
+        else {discovery = omniroute.discovery;}
+      );
+
+  providers =
+    baseConfig.providers
+    // (
+      if strataProvider == null
+      then {}
+      else {strata = strataProvider;}
+    )
+    // (
+      if omnirouteProvider == null
+      then {}
+      else {omniroute = omnirouteProvider;}
+    );
+in
+  baseConfig // {inherit providers;}

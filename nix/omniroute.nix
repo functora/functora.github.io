@@ -44,8 +44,6 @@
   # so systemd must not restart the gateway in a loop.
   startupConfigurationExitCode = 78;
 
-  qutebrowserConfig = pkgs.writeText "qutebrowser.py" (builtins.readFile ../cfg/qutebrowser.py);
-
   # OmniRoute applies String(value).trim().toLowerCase() to the persisted
   # feature flag. Use the same JavaScript semantics for the fail-closed
   # startup preflight instead of approximating them with shell trimming.
@@ -203,7 +201,7 @@
       exit 1
     fi
 
-    ${pkgs.qutebrowser}/bin/qutebrowser -C ${qutebrowserConfig} "${apiRootURL}/" &
+    ${pkgs.firefox}/bin/firefox "${apiRootURL}/" &
     omniroute_ui_browser_pid=$!
     wait "$omniroute_ui_browser_pid"
   '';
@@ -219,7 +217,6 @@
   ];
 
   omnirouteUiRuntimeInputs = [
-    pkgs.qutebrowser
     pkgs.bash
     pkgs.coreutils
     pkgs.curl
@@ -301,7 +298,7 @@
     runtimeInputs = omnirouteUiRuntimeInputs;
     user = uiHomeName;
     home = uiHomeName;
-    network = false;
+    network = true;
     mkOverlay = omnirouteUiOverlay;
   };
 in {

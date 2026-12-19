@@ -20,7 +20,7 @@
     "$schema" = "https://opencode.ai/config.json";
     permission = "allow";
     model = "opencode/deepseek-v4-flash-free";
-    plugins = ["./functora-opencode"];
+    plugins = ["./plugins/functora-opencode" "./plugins/opencode-goal"];
     providers = {
       "free-api" = {
         package = openAiCompatiblePackage;

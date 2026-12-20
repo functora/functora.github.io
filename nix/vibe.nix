@@ -325,6 +325,9 @@
       (writeShellApplication {
         name = "notify-user";
         text = ''
+          # The desktop session's LD_LIBRARY_PATH overrides the RUNPATH of the
+          # pinned Nix mpv and breaks its audio libraries with glibc mismatches.
+          unset LD_LIBRARY_PATH
           for _ in 1 2 3; do
             ${pkgs.mpv}/bin/mpv \
               "${pkgs.sound-theme-freedesktop}/share/sounds/freedesktop/stereo/complete.oga"

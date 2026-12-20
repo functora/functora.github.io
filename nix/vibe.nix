@@ -36,7 +36,7 @@
   # waits for user input, and a failed "continue" delivery is retried with
   # exponential backoff capped at one hour.
   #
-  # The plugin itself is loaded by opencode from the source directory listed in
+  # The plugin itself is loaded by opencode from the plugins directory listed in
   # the global configuration (see the overlay below). This derivation builds
   # and tests the same sources deterministically; @opencode/plugin is provided
   # by the OpenCode host runtime and must not be vendored.
@@ -79,6 +79,15 @@
       printf '{"name":"functora-opencode","version":"%s","type":"module","private":true,"exports":{".":"./dist/index.js"}}\n' \
         "${functoraOpencodePluginVersion}" > $out/package.json
     '';
+  };
+
+  opencodeGoalPluginVersion = "1.4.0";
+
+  opencodeGoalPlugin = pkgs.fetchzip {
+    name = "opencode-goal-${opencodeGoalPluginVersion}";
+    url = "https://registry.npmjs.org/@bybrawe/opencode-goal/-/opencode-goal-${opencodeGoalPluginVersion}.tgz";
+    hash = "sha512-qREooX2OJFVF+dig6DOOVrcVbMz7hOYLW4lkhzf9Tn7rVzg5VYoucaLzmUNoeBelZXWL3LAe9AuG7vElgWDa+A==";
+    stripRoot = true;
   };
 
   loopbackAddress = "127.0.0.1";
@@ -552,7 +561,11 @@
           ]
           [
             (toString ../pub/functora-opencode)
-            (sloth.concat' sloth.homeDir "/.config/opencode/functora-opencode")
+            (sloth.concat' sloth.homeDir "/.config/opencode/plugins/functora-opencode")
+          ]
+          [
+            (toString opencodeGoalPlugin)
+            (sloth.concat' sloth.homeDir "/.config/opencode/plugins/opencode-goal")
           ]
         ]
         ++ lib.optionals ntfyEnabled [

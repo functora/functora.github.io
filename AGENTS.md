@@ -59,6 +59,9 @@ nix develop -c cargo-deny check
 # Nix and Sandbox
 
 - Nix flakes are the single source of truth for all tools, compilers, SDKs, libraries, and dependencies. Declare and pin everything in `flake.nix` and `flake.lock`. Never install globally or rely on host tools. Synchronize language lockfiles.
+- Prefer explicit, statically inspectable Nix dependencies that can be verified during evaluation or build. Reference derivations directly at their point of use instead of relying on implicit dependencies, ambient `PATH`, or indirect runtime environments.
+- In `pkgs.writeShellApplication`, invoke every external executable using its explicit store path, e.g. `"${pkgs.mpv}/bin/mpv"`. Do not put its package in `runtimeInputs` just to make a bare command such as `mpv` available. This makes the executable's provider and dependency explicit at the call site and avoids unnecessary or unused runtime inputs.
+- Use `runtimeInputs` only when PATH-based command lookup is genuinely required. Keep it minimal and justify non-obvious entries. Prefer direct store-path references whenever possible.
 - Use `nix develop` or `nix develop -c <command>` for development and validation. Run project commands from their manifest directories. Declare reusable commands and cross-compilation targets in the flake.
 - The agent runs inside the nixpak/bubblewrap sandbox.
 - `/nix/store` is a read-only host-store bind. There is no host daemon or `/nix/var/nix`. Writable persistent state belongs under `$HOME`.

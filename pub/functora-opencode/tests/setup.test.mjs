@@ -164,15 +164,20 @@ test("registers the auto-continue commands", async () => {
   harness.restore();
 });
 
-test("does not continue by default", async () => {
+test("continues by default", async () => {
   const harness = createHarness();
   const cleanup = await setupFunctoraOpencode(harness.ctx, config());
 
   harness.emit(failed("ses_default"));
-  harness.emit(succeeded("ses_default"));
-  await waitUntil(() => harness.requests.length >= 2);
+  await waitUntil(() => harness.syntheticCalls.length >= 1);
 
-  assert.deepEqual(harness.syntheticCalls, []);
+  assert.deepEqual(harness.syntheticCalls, [
+    {
+      sessionID: "ses_default",
+      text: "continue",
+      metadata: { source: "functora-opencode" },
+    },
+  ]);
   await cleanup();
   harness.restore();
 });
@@ -214,6 +219,7 @@ test("tracks the mode independently per session", async () => {
   const harness = createHarness();
   const cleanup = await setupFunctoraOpencode(harness.ctx, config());
   await executeEnableCommand(harness, "ses_enabled");
+  await executeDisableCommand(harness, "ses_disabled");
 
   harness.emit(failed("ses_enabled"));
   await waitUntil(() => harness.syntheticCalls.length >= 1);
@@ -314,6 +320,7 @@ test("notifies when the task waits for user input", async () => {
 test("notifies a failure that will not be continued", async () => {
   const harness = createHarness();
   const cleanup = await setupFunctoraOpencode(harness.ctx, config());
+  await executeDisableCommand(harness, "ses_failed");
 
   harness.emit(failed("ses_failed"));
   await waitUntil(() => harness.requests.length >= 1);

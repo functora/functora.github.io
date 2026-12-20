@@ -32,7 +32,6 @@ import {
 import { retryDelayMs } from "./retry.js";
 import {
   autoContinueModeOf,
-  parseAutoContinueMode,
   setAutoContinueMode,
   type AutoContinueModes,
 } from "./runtime.js";
@@ -211,16 +210,21 @@ export async function setupFunctoraOpencode(
 
   await ctx.command.transform((editor) => {
     editor.add({
-      name: "auto-continue",
-      description: "Enable or disable automatic continuation for this session",
-      execute: async ({ sessionID, prompt }) => {
-        const mode = parseAutoContinueMode(prompt.text);
-        modes = setAutoContinueMode(modes, sessionID, mode);
-        if (mode === "disabled") {
-          controls = suppressSessionContinuation(controls, sessionID);
-          attempts.delete(sessionID);
-          cancelRetry(sessionID);
-        }
+      name: "auto-continue-enable",
+      description: "Enable automatic continuation for this session",
+      execute: async ({ sessionID }) => {
+        modes = setAutoContinueMode(modes, sessionID, "enabled");
+      },
+    });
+
+    editor.add({
+      name: "auto-continue-disable",
+      description: "Disable automatic continuation for this session",
+      execute: async ({ sessionID }) => {
+        modes = setAutoContinueMode(modes, sessionID, "disabled");
+        controls = suppressSessionContinuation(controls, sessionID);
+        attempts.delete(sessionID);
+        cancelRetry(sessionID);
       },
     });
   });

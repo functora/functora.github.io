@@ -116,12 +116,20 @@ async function waitUntil(predicate, timeout = 2000) {
   }
 }
 
-async function executeCommand(harness, sessionID, text) {
-  const command = harness.commands.get("auto-continue");
+async function executeEnableCommand(harness, sessionID) {
+  const command = harness.commands.get("auto-continue-enable");
   assert.ok(command);
   await command.execute({
     sessionID,
-    prompt: { text },
+    delivery: "steer",
+  });
+}
+
+async function executeDisableCommand(harness, sessionID) {
+  const command = harness.commands.get("auto-continue-disable");
+  assert.ok(command);
+  await command.execute({
+    sessionID,
     delivery: "steer",
   });
 }
@@ -146,11 +154,12 @@ const permissionAsked = (sessionID) => ({
   data: { id: "per_1", sessionID, action: "edit" },
 });
 
-test("registers the auto-continue command", async () => {
+test("registers the auto-continue commands", async () => {
   const harness = createHarness();
   const cleanup = await setupFunctoraOpencode(harness.ctx, config());
 
-  assert.equal(harness.commands.get("auto-continue")?.name, "auto-continue");
+  assert.ok(harness.commands.get("auto-continue-enable"));
+  assert.ok(harness.commands.get("auto-continue-disable"));
   await cleanup();
   harness.restore();
 });
@@ -171,7 +180,7 @@ test("does not continue by default", async () => {
 test("continues an enabled session exactly once", async () => {
   const harness = createHarness();
   const cleanup = await setupFunctoraOpencode(harness.ctx, config());
-  await executeCommand(harness, "ses_enabled", "on");
+  await executeEnableCommand(harness, "ses_enabled");
 
   harness.emit(failed("ses_enabled"));
   await waitUntil(() => harness.syntheticCalls.length >= 1);
@@ -190,8 +199,8 @@ test("continues an enabled session exactly once", async () => {
 test("does not continue after disabling a session", async () => {
   const harness = createHarness();
   const cleanup = await setupFunctoraOpencode(harness.ctx, config());
-  await executeCommand(harness, "ses_disabled", "on");
-  await executeCommand(harness, "ses_disabled", "off");
+  await executeEnableCommand(harness, "ses_disabled");
+  await executeDisableCommand(harness, "ses_disabled");
 
   harness.emit(failed("ses_disabled"));
   await waitUntil(() => harness.requests.length >= 1);
@@ -204,7 +213,7 @@ test("does not continue after disabling a session", async () => {
 test("tracks the mode independently per session", async () => {
   const harness = createHarness();
   const cleanup = await setupFunctoraOpencode(harness.ctx, config());
-  await executeCommand(harness, "ses_enabled", "on");
+  await executeEnableCommand(harness, "ses_enabled");
 
   harness.emit(failed("ses_enabled"));
   await waitUntil(() => harness.syntheticCalls.length >= 1);
@@ -222,7 +231,7 @@ test("tracks the mode independently per session", async () => {
 test("clears the mode when a session is deleted", async () => {
   const harness = createHarness();
   const cleanup = await setupFunctoraOpencode(harness.ctx, config());
-  await executeCommand(harness, "ses_deleted", "on");
+  await executeEnableCommand(harness, "ses_deleted");
 
   harness.emit({
     type: "session.deleted",
@@ -236,14 +245,13 @@ test("clears the mode when a session is deleted", async () => {
   harness.restore();
 });
 
-test("rejects invalid command arguments", async () => {
+test("commands do not fail when called", async () => {
   const harness = createHarness();
   const cleanup = await setupFunctoraOpencode(harness.ctx, config());
 
-  await assert.rejects(
-    executeCommand(harness, "ses_invalid", "maybe"),
-    /auto-continue expects "on" or "off"/,
-  );
+  await executeEnableCommand(harness, "ses_valid");
+  await executeDisableCommand(harness, "ses_valid");
+
   await cleanup();
   harness.restore();
 });
@@ -251,7 +259,7 @@ test("rejects invalid command arguments", async () => {
 test("does not notify while the task auto continues", async () => {
   const harness = createHarness();
   const cleanup = await setupFunctoraOpencode(harness.ctx, config());
-  await executeCommand(harness, "ses_auto", "on");
+  await executeEnableCommand(harness, "ses_auto");
 
   harness.emit(failed("ses_auto"));
   await waitUntil(() => harness.syntheticCalls.length >= 1);
@@ -265,7 +273,7 @@ test("does not notify while the task auto continues", async () => {
 test("notifies when the task finishes", async () => {
   const harness = createHarness();
   const cleanup = await setupFunctoraOpencode(harness.ctx, config());
-  await executeCommand(harness, "ses_done", "on");
+  await executeEnableCommand(harness, "ses_done");
 
   harness.emit(succeeded("ses_done"));
   await waitUntil(() => harness.requests.length >= 1);
@@ -293,7 +301,7 @@ test("does not notify twice when the task finishes and goes idle", async () => {
 test("notifies when the task waits for user input", async () => {
   const harness = createHarness();
   const cleanup = await setupFunctoraOpencode(harness.ctx, config());
-  await executeCommand(harness, "ses_input", "on");
+  await executeEnableCommand(harness, "ses_input");
 
   harness.emit(permissionAsked("ses_input"));
   await waitUntil(() => harness.requests.length >= 1);
@@ -318,7 +326,7 @@ test("notifies a failure that will not be continued", async () => {
 test("retries the continuation when the message cannot be sent", async () => {
   const harness = createHarness({ failSynthetic: 1 });
   const cleanup = await setupFunctoraOpencode(harness.ctx, config());
-  await executeCommand(harness, "ses_retry", "on");
+  await executeEnableCommand(harness, "ses_retry");
 
   harness.emit(failed("ses_retry"));
   await waitUntil(() => harness.syntheticCalls.length >= 2);
@@ -335,7 +343,7 @@ test("retries the continuation when the message cannot be sent", async () => {
 test("backs off exponentially between retries", async () => {
   const harness = createHarness({ failSynthetic: 3 });
   const cleanup = await setupFunctoraOpencode(harness.ctx, config());
-  await executeCommand(harness, "ses_backoff", "on");
+  await executeEnableCommand(harness, "ses_backoff");
   const messages = [];
   const originalError = console.error;
   console.error = (...args) => messages.push(args.join(" "));
@@ -357,11 +365,11 @@ test("backs off exponentially between retries", async () => {
 test("notifies when the task idles after the continuation was disabled", async () => {
   const harness = createHarness();
   const cleanup = await setupFunctoraOpencode(harness.ctx, config());
-  await executeCommand(harness, "ses_disabled_idle", "on");
+  await executeEnableCommand(harness, "ses_disabled_idle");
 
   harness.emit(failed("ses_disabled_idle"));
   await waitUntil(() => harness.syntheticCalls.length >= 1);
-  await executeCommand(harness, "ses_disabled_idle", "off");
+  await executeDisableCommand(harness, "ses_disabled_idle");
   harness.emit(idle("ses_disabled_idle"));
   await waitUntil(() => harness.requests.length >= 1);
 
@@ -373,11 +381,11 @@ test("notifies when the task idles after the continuation was disabled", async (
 test("stops retrying when auto continuation is disabled", async () => {
   const harness = createHarness({ failSynthetic: 1 });
   const cleanup = await setupFunctoraOpencode(harness.ctx, config());
-  await executeCommand(harness, "ses_stop", "on");
+  await executeEnableCommand(harness, "ses_stop");
 
   harness.emit(failed("ses_stop"));
   await waitUntil(() => harness.syntheticCalls.length >= 1);
-  await executeCommand(harness, "ses_stop", "off");
+  await executeDisableCommand(harness, "ses_stop");
   await new Promise((resolve) => setTimeout(resolve, 50));
 
   assert.equal(harness.syntheticCalls.length, 1);
@@ -388,7 +396,7 @@ test("stops retrying when auto continuation is disabled", async () => {
 test("does not retry after the session was deleted", async () => {
   const harness = createHarness({ failSynthetic: 1 });
   const cleanup = await setupFunctoraOpencode(harness.ctx, config());
-  await executeCommand(harness, "ses_gone", "on");
+  await executeEnableCommand(harness, "ses_gone");
 
   harness.emit(failed("ses_gone"));
   await waitUntil(() => harness.syntheticCalls.length >= 1);

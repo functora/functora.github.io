@@ -201,6 +201,35 @@ test("continues an enabled session exactly once", async () => {
   harness.restore();
 });
 
+test("continues again after continued executions fail", async () => {
+  const harness = createHarness();
+  const cleanup = await setupFunctoraOpencode(harness.ctx, config());
+  await executeEnableCommand(harness, "ses_repeated");
+
+  harness.emit(failed("ses_repeated"));
+  await waitUntil(() => harness.syntheticCalls.length >= 1);
+  for (const expected of [2, 3]) {
+    harness.emit({
+      type: "session.execution.started",
+      data: { sessionID: "ses_repeated" },
+    });
+    harness.emit(failed("ses_repeated"));
+    await waitUntil(() => harness.syntheticCalls.length >= expected);
+  }
+
+  assert.deepEqual(
+    harness.syntheticCalls.map(({ sessionID, text }) => ({ sessionID, text })),
+    [
+      { sessionID: "ses_repeated", text: "continue" },
+      { sessionID: "ses_repeated", text: "continue" },
+      { sessionID: "ses_repeated", text: "continue" },
+    ],
+  );
+  assert.deepEqual(harness.requests, []);
+  await cleanup();
+  harness.restore();
+});
+
 test("does not continue after disabling a session", async () => {
   const harness = createHarness();
   const cleanup = await setupFunctoraOpencode(harness.ctx, config());

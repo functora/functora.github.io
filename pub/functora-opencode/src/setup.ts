@@ -260,6 +260,7 @@ function isMainSession(session: SessionInfo): boolean {
 function isContinuing(control: SessionControl | undefined): boolean {
   return (
     control?.status === "continuation-pending" ||
+    control?.status === "continuation-running" ||
     control?.status === "continuation-retrying"
   );
 }

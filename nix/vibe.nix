@@ -31,10 +31,10 @@
   #
   # functora-opencode plugin (OpenCode V2 API). One package that provides the
   # desktop audio notification, the ntfy.sh mobile notification and the
-  # per-session /auto-continue on|off command. With auto-continue enabled the
-  # notifications only fire when the task finishes or waits for user input, and
-  # a failed "continue" delivery is retried with exponential backoff capped at
-  # one hour.
+  # per-session /auto-continue-enable and /auto-continue-disable commands. With
+  # auto-continue enabled the notifications only fire when the task finishes or
+  # waits for user input, and a failed "continue" delivery is retried with
+  # exponential backoff capped at one hour.
   #
   # The plugin itself is loaded by opencode from the source directory listed in
   # the global configuration (see the overlay below). This derivation builds
@@ -317,8 +317,8 @@
         name = "notify-user";
         text = ''
           for _ in 1 2 3; do
-            ${mpv}/bin/mpv \
-              "${sound-theme-freedesktop}/share/sounds/freedesktop/stereo/complete.oga"
+            ${pkgs.mpv}/bin/mpv \
+              "${pkgs.sound-theme-freedesktop}/share/sounds/freedesktop/stereo/complete.oga"
           done
         '';
       })
@@ -338,9 +338,6 @@
       python3Minimal
       nixLd
       #
-      # Formatter
-      #
-      stylua
       sleek
       prettier
       html-tidy

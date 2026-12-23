@@ -36,7 +36,7 @@
 
   # OpenCode 2.5.1 needs an explicit model, while newer OpenCode versions can
   # discover the gateway's complete catalog through /v1/models.
-  model = "auto/coding:free";
+  model = "auto/lkgp";
 
   readyTimeoutSeconds = 120;
   socketWaitAttempts = 1200;

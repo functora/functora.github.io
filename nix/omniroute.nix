@@ -65,6 +65,7 @@
     export OMNIROUTE_SERVER_HOST="${apiAddress}"
     export PORT="${toString apiPort}"
     export REQUIRE_API_KEY="false"
+    export PROVIDER_COOLDOWN_ENABLED="true"
     # The dashboard's live WebSocket has a separate private listener. Advertise
     # the main-port relay so the UI reaches it through the same Unix-socket
     # bridge without exposing that second TCP port.

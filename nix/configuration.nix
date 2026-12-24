@@ -250,6 +250,7 @@ in {
       (import ./vibe.nix)
       (import ./strata.nix)
       (import ./omniroute.nix)
+      (import ./router9.nix)
       (import ./suntimes.nix)
     ]
     ++ (
@@ -742,6 +743,7 @@ in {
         qute
         config.services.functora.strata.uiPackage
         config.services.functora.omniroute.uiPackage
+        config.services.functora.router9.uiPackage
         fastfetch
         (import ./trimout.nix)
         (import ./pdfmaker.nix)
@@ -1151,7 +1153,8 @@ in {
       "rust/.git"
     ];
     services.functora.strata.enable = lib.mkDefault false;
-    services.functora.omniroute.enable = lib.mkDefault true;
+    services.functora.omniroute.enable = lib.mkDefault false;
+    services.functora.router9.enable = lib.mkDefault false;
     #
     # Suntimes
     #

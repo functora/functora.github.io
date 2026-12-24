@@ -2,6 +2,7 @@
   llamaCppBaseURL,
   strata ? null,
   omniroute ? null,
+  router9 ? null,
 }: let
   openAiCompatiblePackage = "@opencode/ai/providers/openai-compatible";
   max = left: right:
@@ -124,6 +125,27 @@
         else {discovery = omniroute.discovery;}
       );
 
+  router9Provider =
+    if router9 == null
+    then null
+    else
+      {
+        package = openAiCompatiblePackage;
+        name = "router9 (local)";
+        # Leave apiKey unset. OpenCode treats a configured provider without
+        # credentials as keyless and passes `false` to the provider package,
+        # so no ambient key is read and no Authorization header is sent.
+        settings = {
+          baseURL = router9.baseURL;
+        };
+        models = mkModels [router9.model];
+      }
+    // (
+      if router9.discovery == null
+      then {}
+      else {discovery = router9.discovery;}
+    );
+
   providers =
     baseConfig.providers
     // (
@@ -135,6 +157,11 @@
       if omnirouteProvider == null
       then {}
       else {omniroute = omnirouteProvider;}
+    )
+    // (
+      if router9Provider == null
+      then {}
+      else {router9 = router9Provider;}
     );
 in
   baseConfig // {inherit providers;}

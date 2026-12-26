@@ -5,6 +5,7 @@
   ...
 }: let
   cfg = config.services.functora.strata;
+  commonBridge = import ./common-bridge.nix {inherit pkgs;};
 
   strataRevision = "f464cd92b7d407e65a9a56bc345e12b9d21983eb";
   strataNarHash = "sha256-BbnztRetsT0QqDneW+NyJ15fYh/TVHGu3wfp5b7lYrk=";
@@ -76,7 +77,12 @@
       --offline &
     strata_pid=$!
 
-    socat "UNIX-LISTEN:$strata_socket,fork,mode=0600,unlink-early" "TCP:${apiAddress}:${toString apiPort}" &
+    # Socat bridge: strata listens on Unix socket, connects to TCP
+    ${commonBridge.listenUnix {
+      socketPath = "\$strata_socket";
+      tcpAddress = apiAddress;
+      tcpPort = apiPort;
+    }} &
     bridge_pid=$!
 
     wait -n "$strata_pid" "$bridge_pid"
@@ -106,21 +112,25 @@
     trap 'stop 143' TERM
     trap 'stop 130' INT
 
-    for ((attempt = 0; attempt < ${toString uiSocketWaitAttempts}; attempt++)); do
-      if [ -S "$strata_socket" ]; then
-        break
-      fi
-      sleep 0.1
-    done
+    # Wait for the socket to appear
+    ${commonBridge.waitForSocket {
+      socketPath = "\$strata_socket";
+      attempts = uiSocketWaitAttempts;
+    }}
     if [ ! -S "$strata_socket" ]; then
       echo "strata-ui: no Strata socket at $strata_socket" >&2
       exit 1
     fi
 
-    socat "TCP-LISTEN:${toString apiPort},bind=${apiAddress},reuseaddr,fork" \
-      "UNIX-CONNECT:$strata_socket" &
+    # Socat bridge: UI connects via TCP to the Unix socket
+    ${commonBridge.listenTcp {
+      socketPath = "\$strata_socket";
+      tcpAddress = apiAddress;
+      tcpPort = apiPort;
+    }} &
     strata_ui_bridge_pid=$!
 
+    # Health check
     strata_ui_ready=0
     for ((attempt = 0; attempt < ${toString uiHealthWaitAttempts}; attempt++)); do
       if curl --fail --silent --max-time 1 "${apiRootURL}/health" >/dev/null 2>&1; then
@@ -141,13 +151,12 @@
 
   # The upstream package brings the engine, the ROCm 5.7 it was compiled against, the Python runtime,
   # the tokenizer and the model: its closure is what the sandbox binds. bash and coreutils are what the
-  # upstream wrapper needs (its shebang is /usr/bin/env bash; it calls dirname, readlink and mkdir), and
-  # socat carries the Unix socket the server answers on.
+  # upstream wrapper needs (its shebang is /usr/bin/env bash; it calls dirname, readlink and mkdir). The
+  # bridge script invokes socat through its explicit store path.
   runtimeInputs = [
     strataPackage
     pkgs.bash
     pkgs.coreutils
-    pkgs.socat
   ];
 
   strataUiRuntimeInputs = [
@@ -155,7 +164,6 @@
     pkgs.bash
     pkgs.coreutils
     pkgs.curl
-    pkgs.socat
   ];
 
   # The sandbox needs no bind of its own: the home directory it already has

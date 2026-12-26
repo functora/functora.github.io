@@ -17,6 +17,7 @@
   ...
 }: let
   unst = import ./nixpkgs-unstable.nix;
+  commonBridge = import ./common-bridge.nix {inherit pkgs;};
   agentsMd = ../AGENTS.md;
   nixLd = pkgs.nix-ld;
   gpu = import ./gpu.nix;
@@ -382,8 +383,7 @@
       alejandra
       topiary
       taplo
-    ])
-    ++ lib.optionals server [pkgs.socat];
+    ]);
 
   serverHostname = "vibe-server";
   serverStateDir = "$HOME/.local/state/tailscale/server";
@@ -417,15 +417,16 @@
         wait "$strata_bridge_pid" 2>/dev/null || true
       fi
     }
-    for ((attempt = 0; attempt < ${toString waitAttempts}; attempt++)); do
-      if [ -S "$strata_bridge_socket" ]; then
-        break
-      fi
-      ${sleepBin} ${waitIntervalSeconds}
-    done
+    ${commonBridge.waitForSocket {
+      socketPath = "\$strata_bridge_socket";
+      attempts = waitAttempts;
+    }}
     if [ -S "$strata_bridge_socket" ]; then
-      socat "TCP-LISTEN:${toString strata.apiPort},bind=${strata.apiAddress},reuseaddr,fork" \
-        "UNIX-CONNECT:$strata_bridge_socket" &
+      ${commonBridge.listenTcp {
+        socketPath = "\$strata_bridge_socket";
+        tcpAddress = strata.apiAddress;
+        tcpPort = strata.apiPort;
+      }} &
       strata_bridge_pid=$!
     else
       echo "vibe: no Strata socket at $strata_bridge_socket; the local provider stays unavailable" >&2
@@ -465,8 +466,11 @@
       echo "vibe: OmniRoute did not become ready at $omniroute_bridge_socket; the local provider stays unavailable for now" >&2
     fi
 
-    socat "TCP-LISTEN:${toString omniroute.apiPort},bind=${omniroute.apiAddress},reuseaddr,fork" \
-      "UNIX-CONNECT:$omniroute_bridge_socket" &
+    ${commonBridge.listenTcp {
+      socketPath = "\$omniroute_bridge_socket";
+      tcpAddress = omniroute.apiAddress;
+      tcpPort = omniroute.apiPort;
+    }} &
     omniroute_bridge_pid=$!
   '';
 
@@ -503,8 +507,11 @@
       echo "vibe: 9Router did not become ready at $router9_bridge_socket; the local provider stays unavailable for now" >&2
     fi
 
-    socat "TCP-LISTEN:${toString router9.apiPort},bind=${router9.apiAddress},reuseaddr,fork" \
-      "UNIX-CONNECT:$router9_bridge_socket" &
+    ${commonBridge.listenTcp {
+      socketPath = "\$router9_bridge_socket";
+      tcpAddress = router9.apiAddress;
+      tcpPort = router9.apiPort;
+    }} &
     router9_bridge_pid=$!
   '';
 

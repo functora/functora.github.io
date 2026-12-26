@@ -14,6 +14,7 @@
 }: let
   cfg = config.services.functora.omniroute;
   unst = import ./nixpkgs-unstable.nix;
+  commonBridge = import ./common-bridge.nix {inherit pkgs;};
 
   # The gateway owns the persistent home directory. Its database and secrets
   # stay below that directory; only the runtime directory is shared with the
@@ -142,8 +143,12 @@
       exit 1
     fi
 
-    socat "UNIX-LISTEN:$omniroute_socket,fork,mode=0600,unlink-early" \
-      "TCP:${apiAddress}:${toString apiPort}" &
+    # Socat bridge: omniroute listens on Unix socket, connects to TCP
+    ${commonBridge.listenUnix {
+      socketPath = "$omniroute_socket";
+      tcpAddress = "${apiAddress}";
+      tcpPort = apiPort;
+    }} &
     bridge_pid=$!
 
     wait -n "$omniroute_pid" "$bridge_pid"
@@ -173,19 +178,22 @@
     trap 'stop 143' TERM
     trap 'stop 130' INT
 
-    for ((attempt = 0; attempt < ${toString socketWaitAttempts}; attempt++)); do
-      if [ -S "$omniroute_socket" ]; then
-        break
-      fi
-      sleep 0.1
-    done
+    # Wait for the socket to appear
+    ${commonBridge.waitForSocket {
+      socketPath = "$omniroute_socket";
+      attempts = socketWaitAttempts;
+    }}
     if [ ! -S "$omniroute_socket" ]; then
       echo "omniroute-ui: no OmniRoute socket at $omniroute_socket" >&2
       exit 1
     fi
 
-    socat "TCP-LISTEN:${toString apiPort},bind=${apiAddress},reuseaddr,fork" \
-      "UNIX-CONNECT:$omniroute_socket" &
+    # Socat bridge: UI connects via TCP to the Unix socket
+    ${commonBridge.listenTcp {
+      socketPath = "$omniroute_socket";
+      tcpAddress = "${apiAddress}";
+      tcpPort = apiPort;
+    }} &
     omniroute_ui_bridge_pid=$!
 
     ready_deadline=$(($(date +%s) + ${toString readyTimeoutSeconds}))
@@ -213,7 +221,6 @@
     pkgs.coreutils
     pkgs.curl
     pkgs.nodejs
-    pkgs.socat
     pkgs.sqlite
   ];
 
@@ -221,7 +228,6 @@
     pkgs.bash
     pkgs.coreutils
     pkgs.curl
-    pkgs.socat
   ];
 
   # The gateway has no desktop, GPU or D-Bus requirements. Clearing the host

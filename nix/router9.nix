@@ -15,6 +15,7 @@
   cfg = config.services.functora.router9;
   unst = import ./nixpkgs-unstable.nix;
   commonBridge = import ./common-bridge.nix {inherit pkgs;};
+  commonGateway = import ./common-gateway.nix {inherit pkgs;};
 
   # The gateway owns the persistent home directory. Its database and secrets
   # stay below that directory; only the runtime directory is shared with the
@@ -35,8 +36,8 @@
   apiRootURL = "http://${apiAddress}:${toString apiPort}";
   apiBaseURL = "${apiRootURL}/v1";
 
-  # OpenCode 2.5.1 needs an explicit model, while newer OpenCode versions can
-  # discover the gateway's complete catalog through /v1/models.
+  # OpenCode discovers the gateway catalog from /v1/models; keep one explicit
+  # model as a fallback while discovery loads or is unavailable.
   model = "oc/deepseek-v4.1-flash-free";
 
   readyTimeoutSeconds = 120;
@@ -165,25 +166,12 @@
     ${unst.nodejs}/bin/node "${unst._9router}/lib/node_modules/9router/app/custom-server.js" &
     router9_pid=$!
 
-    ready_deadline=$(($(date +%s) + ${toString readyTimeoutSeconds}))
-    router9_ready=0
-    while [ "$(date +%s)" -le "$ready_deadline" ]; do
-      if ! kill -0 "$router9_pid" 2>/dev/null; then
-        echo "router9: the server exited before becoming ready" >&2
-        wait "$router9_pid" 2>/dev/null || true
-        exit 1
-      fi
-      if curl --fail --silent --max-time 1 "${apiRootURL}/api/health" >/dev/null 2>&1; then
-        router9_ready=1
-        break
-      fi
-      sleep 0.1
-    done
-
-    if [ "$router9_ready" -ne 1 ]; then
-      echo "router9: the server did not become ready within ${toString readyTimeoutSeconds}s" >&2
-      exit 1
-    fi
+    ${commonGateway.waitForGateway {
+      label = "router9";
+      serverPid = "$router9_pid";
+      healthURL = "${apiRootURL}/api/health";
+      timeoutSeconds = readyTimeoutSeconds;
+    }}
 
     # Socat bridge: router9 listens on Unix socket, connects to TCP
     ${commonBridge.listenUnix {
@@ -196,66 +184,13 @@
     wait -n "$router9_pid" "$bridge_pid"
   '';
 
-  router9UiScript = ''
-    router9_socket="$HOME/${consumerRuntimeDirName}/${socketName}"
-    router9_ui_bridge_pid=""
-    router9_ui_browser_pid=""
-
-    cleanup() {
-      if [ -n "$router9_ui_bridge_pid" ]; then
-        kill "$router9_ui_bridge_pid" 2>/dev/null || true
-        wait "$router9_ui_bridge_pid" 2>/dev/null || true
-      fi
-    }
-
-    stop() {
-      if [ -n "$router9_ui_browser_pid" ]; then
-        kill "$router9_ui_browser_pid" 2>/dev/null || true
-        wait "$router9_ui_browser_pid" 2>/dev/null || true
-      fi
-      exit "$1"
-    }
-
-    trap cleanup EXIT
-    trap 'stop 143' TERM
-    trap 'stop 130' INT
-
-    # Wait for the socket to appear
-    ${commonBridge.waitForSocket {
-      socketPath = "$router9_socket";
-      attempts = socketWaitAttempts;
-    }}
-    if [ ! -S "$router9_socket" ]; then
-      echo "router9-ui: no router9 socket at $router9_socket" >&2
-      exit 1
-    fi
-
-    # Socat bridge: UI connects via TCP to the Unix socket
-    ${commonBridge.listenTcp {
-      socketPath = "$router9_socket";
-      tcpAddress = apiAddress;
-      tcpPort = apiPort;
-    }} &
-    router9_ui_bridge_pid=$!
-
-    ready_deadline=$(($(date +%s) + ${toString readyTimeoutSeconds}))
-    router9_ui_ready=0
-    while [ "$(date +%s)" -le "$ready_deadline" ]; do
-      if curl --fail --silent --max-time 1 "${apiRootURL}/api/health" >/dev/null 2>&1; then
-        router9_ui_ready=1
-        break
-      fi
-      sleep 0.1
-    done
-    if [ "$router9_ui_ready" -ne 1 ]; then
-      echo "router9-ui: router9 did not become ready through $router9_socket" >&2
-      exit 1
-    fi
-
-    ${pkgs.firefox}/bin/firefox "${apiRootURL}/" &
-    router9_ui_browser_pid=$!
-    wait "$router9_ui_browser_pid"
-  '';
+  router9UiScript = commonGateway.mkUiScript {
+    label = "router9-ui";
+    displayName = "router9";
+    inherit socketPath apiAddress apiPort apiRootURL readyTimeoutSeconds socketWaitAttempts;
+    healthPath = "/api/health";
+    browserCommand = "${pkgs.firefox}/bin/firefox";
+  };
 
   runtimeInputs = [
     unst._9router
@@ -266,69 +201,6 @@
     pkgs.curl
   ];
 
-  router9UiRuntimeInputs = [
-    pkgs.bash
-    pkgs.coreutils
-    pkgs.curl
-  ];
-
-  # The gateway has no desktop, GPU or D-Bus requirements. Clearing the host
-  # environment keeps service configuration inside the sandbox.
-  router9Overlay = _: [
-    {
-      path = ["bubblewrap"];
-      update = prev:
-        prev
-        // {
-          clearEnv = true;
-          bindEntireStore = false;
-        };
-    }
-    {
-      path = ["bubblewrap" "sockets"];
-      update = prev:
-        prev
-        // {
-          pulse = false;
-          wayland = false;
-        };
-    }
-    {
-      path = ["gpu"];
-      update = prev: prev // {enable = false;};
-    }
-    {
-      path = ["fonts"];
-      update = prev: prev // {enable = false;};
-    }
-  ];
-
-  # The gateway runtime is exposed at the same dedicated consumer path in
-  # every sandbox. Mounting the directory, rather than the socket inode,
-  # keeps the path usable when the gateway replaces the socket on restart.
-  router9RuntimeMount = sloth: [
-    (sloth.mkdir (sloth.concat' sloth.homeDir "/${runtimePath}"))
-    (sloth.concat' sloth.homeDir "/${consumerRuntimeDirName}")
-  ];
-
-  router9UiOverlay = sloth: [
-    {
-      path = ["bubblewrap"];
-      update = prev:
-        prev
-        // {
-          clearEnv = true;
-          bindEntireStore = false;
-        };
-    }
-    {
-      path = ["bubblewrap" "bind" "ro"];
-      update = prev:
-        prev
-        ++ [(router9RuntimeMount sloth)];
-    }
-  ];
-
   router9Sandbox = import ./bubble.nix {
     inherit pkgs;
     name = "router9";
@@ -337,18 +209,18 @@
     user = homeName;
     home = homeName;
     network = true;
-    mkOverlay = router9Overlay;
+    mkOverlay = commonGateway.overlay;
   };
 
   router9UiSandbox = import ./bubble.nix {
     inherit pkgs;
     name = "router9-ui";
     text = router9UiScript;
-    runtimeInputs = router9UiRuntimeInputs;
+    runtimeInputs = commonGateway.uiRuntimeInputs;
     user = uiHomeName;
     home = uiHomeName;
     network = true;
-    mkOverlay = router9UiOverlay;
+    mkOverlay = commonGateway.uiOverlay {inherit runtimePath consumerRuntimeDirName;};
   };
 in {
   options.services.functora.router9 = {
@@ -358,8 +230,8 @@ in {
       type = lib.types.str;
       readOnly = true;
       description = ''
-        The router9 model id used as the OpenCode fallback until gateway model
-        discovery is available.
+        The router9 model id used as the OpenCode fallback while gateway model
+        discovery loads or is unavailable.
       '';
     };
 

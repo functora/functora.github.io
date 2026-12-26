@@ -17,6 +17,26 @@
       })
       models);
 
+  mkLocalGatewayProvider = name: gateway: {
+    package = openAiCompatiblePackage;
+    inherit name;
+    # Leave apiKey unset. OpenCode treats a configured provider without
+    # credentials as keyless and passes `false` to the provider package,
+    # so no ambient key is read and no Authorization header is sent.
+    settings = {
+      baseURL = gateway.baseURL;
+    };
+    # OpenCode discovers the gateway catalog from /v1/models in the background.
+    discovery = {
+      format = "openai";
+    };
+  };
+
+  mkProviderEntry = name: provider:
+    if provider == null
+    then {}
+    else {${name} = provider;};
+
   baseConfig = {
     "$schema" = "https://opencode.ai/config.json";
     permission = "allow";
@@ -107,61 +127,17 @@
   omnirouteProvider =
     if omniroute == null
     then null
-    else
-      {
-        package = openAiCompatiblePackage;
-        name = "OmniRoute (local)";
-        # Leave apiKey unset. OpenCode treats a configured provider without
-        # credentials as keyless and passes `false` to the provider package,
-        # so no ambient key is read and no Authorization header is sent.
-        settings = {
-          baseURL = omniroute.baseURL;
-        };
-        models = mkModels [omniroute.model];
-      }
-      // (
-        if omniroute.discovery == null
-        then {}
-        else {discovery = omniroute.discovery;}
-      );
+    else mkLocalGatewayProvider "OmniRoute (local)" omniroute;
 
   router9Provider =
     if router9 == null
     then null
-    else
-      {
-        package = openAiCompatiblePackage;
-        name = "router9 (local)";
-        # Leave apiKey unset. OpenCode treats a configured provider without
-        # credentials as keyless and passes `false` to the provider package,
-        # so no ambient key is read and no Authorization header is sent.
-        settings = {
-          baseURL = router9.baseURL;
-        };
-        models = mkModels [router9.model];
-      }
-    // (
-      if router9.discovery == null
-      then {}
-      else {discovery = router9.discovery;}
-    );
+    else mkLocalGatewayProvider "router9 (local)" router9;
 
   providers =
     baseConfig.providers
-    // (
-      if strataProvider == null
-      then {}
-      else {strata = strataProvider;}
-    )
-    // (
-      if omnirouteProvider == null
-      then {}
-      else {omniroute = omnirouteProvider;}
-    )
-    // (
-      if router9Provider == null
-      then {}
-      else {router9 = router9Provider;}
-    );
+    // mkProviderEntry "strata" strataProvider
+    // mkProviderEntry "omniroute" omnirouteProvider
+    // mkProviderEntry "router9" router9Provider;
 in
   baseConfig // {inherit providers;}

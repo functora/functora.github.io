@@ -15,6 +15,7 @@
   cfg = config.services.functora.omniroute;
   unst = import ./nixpkgs-unstable.nix;
   commonBridge = import ./common-bridge.nix {inherit pkgs;};
+  commonGateway = import ./common-gateway.nix {inherit pkgs;};
 
   # The gateway owns the persistent home directory. Its database and secrets
   # stay below that directory; only the runtime directory is shared with the
@@ -35,8 +36,8 @@
   apiRootURL = "http://${apiAddress}:${toString apiPort}";
   apiBaseURL = "${apiRootURL}/v1";
 
-  # OpenCode 2.5.1 needs an explicit model, while newer OpenCode versions can
-  # discover the gateway's complete catalog through /v1/models.
+  # OpenCode discovers the gateway catalog from /v1/models; keep one explicit
+  # model as a fallback while discovery loads or is unavailable.
   model = "auto/lkgp";
 
   readyTimeoutSeconds = 120;
@@ -123,25 +124,12 @@
     ${unst.omniroute}/bin/omniroute serve --no-open --no-tray --port ${toString apiPort} &
     omniroute_pid=$!
 
-    ready_deadline=$(($(date +%s) + ${toString readyTimeoutSeconds}))
-    omniroute_ready=0
-    while [ "$(date +%s)" -le "$ready_deadline" ]; do
-      if ! kill -0 "$omniroute_pid" 2>/dev/null; then
-        echo "omniroute: the server exited before becoming ready" >&2
-        wait "$omniroute_pid" 2>/dev/null || true
-        exit 1
-      fi
-      if curl --fail --silent --max-time 1 "${apiRootURL}/healthz" >/dev/null 2>&1; then
-        omniroute_ready=1
-        break
-      fi
-      sleep 0.1
-    done
-
-    if [ "$omniroute_ready" -ne 1 ]; then
-      echo "omniroute: the server did not become ready within ${toString readyTimeoutSeconds}s" >&2
-      exit 1
-    fi
+    ${commonGateway.waitForGateway {
+      label = "omniroute";
+      serverPid = "$omniroute_pid";
+      healthURL = "${apiRootURL}/healthz";
+      timeoutSeconds = readyTimeoutSeconds;
+    }}
 
     # Socat bridge: omniroute listens on Unix socket, connects to TCP
     ${commonBridge.listenUnix {
@@ -154,66 +142,13 @@
     wait -n "$omniroute_pid" "$bridge_pid"
   '';
 
-  omnirouteUiScript = ''
-    omniroute_socket="$HOME/${consumerRuntimeDirName}/${socketName}"
-    omniroute_ui_bridge_pid=""
-    omniroute_ui_browser_pid=""
-
-    cleanup() {
-      if [ -n "$omniroute_ui_bridge_pid" ]; then
-        kill "$omniroute_ui_bridge_pid" 2>/dev/null || true
-        wait "$omniroute_ui_bridge_pid" 2>/dev/null || true
-      fi
-    }
-
-    stop() {
-      if [ -n "$omniroute_ui_browser_pid" ]; then
-        kill "$omniroute_ui_browser_pid" 2>/dev/null || true
-        wait "$omniroute_ui_browser_pid" 2>/dev/null || true
-      fi
-      exit "$1"
-    }
-
-    trap cleanup EXIT
-    trap 'stop 143' TERM
-    trap 'stop 130' INT
-
-    # Wait for the socket to appear
-    ${commonBridge.waitForSocket {
-      socketPath = "$omniroute_socket";
-      attempts = socketWaitAttempts;
-    }}
-    if [ ! -S "$omniroute_socket" ]; then
-      echo "omniroute-ui: no OmniRoute socket at $omniroute_socket" >&2
-      exit 1
-    fi
-
-    # Socat bridge: UI connects via TCP to the Unix socket
-    ${commonBridge.listenTcp {
-      socketPath = "$omniroute_socket";
-      tcpAddress = "${apiAddress}";
-      tcpPort = apiPort;
-    }} &
-    omniroute_ui_bridge_pid=$!
-
-    ready_deadline=$(($(date +%s) + ${toString readyTimeoutSeconds}))
-    omniroute_ui_ready=0
-    while [ "$(date +%s)" -le "$ready_deadline" ]; do
-      if curl --fail --silent --max-time 1 "${apiRootURL}/healthz" >/dev/null 2>&1; then
-        omniroute_ui_ready=1
-        break
-      fi
-      sleep 0.1
-    done
-    if [ "$omniroute_ui_ready" -ne 1 ]; then
-      echo "omniroute-ui: OmniRoute did not become ready through $omniroute_socket" >&2
-      exit 1
-    fi
-
-    ${pkgs.firefox}/bin/firefox "${apiRootURL}/" &
-    omniroute_ui_browser_pid=$!
-    wait "$omniroute_ui_browser_pid"
-  '';
+  omnirouteUiScript = commonGateway.mkUiScript {
+    label = "omniroute-ui";
+    displayName = "OmniRoute";
+    inherit socketPath apiAddress apiPort apiRootURL readyTimeoutSeconds socketWaitAttempts;
+    healthPath = "/healthz";
+    browserCommand = "${pkgs.firefox}/bin/firefox";
+  };
 
   runtimeInputs = [
     unst.omniroute
@@ -224,69 +159,6 @@
     pkgs.sqlite
   ];
 
-  omnirouteUiRuntimeInputs = [
-    pkgs.bash
-    pkgs.coreutils
-    pkgs.curl
-  ];
-
-  # The gateway has no desktop, GPU or D-Bus requirements. Clearing the host
-  # environment keeps service configuration inside the sandbox.
-  omnirouteOverlay = _: [
-    {
-      path = ["bubblewrap"];
-      update = prev:
-        prev
-        // {
-          clearEnv = true;
-          bindEntireStore = false;
-        };
-    }
-    {
-      path = ["bubblewrap" "sockets"];
-      update = prev:
-        prev
-        // {
-          pulse = false;
-          wayland = false;
-        };
-    }
-    {
-      path = ["gpu"];
-      update = prev: prev // {enable = false;};
-    }
-    {
-      path = ["fonts"];
-      update = prev: prev // {enable = false;};
-    }
-  ];
-
-  # The gateway runtime is exposed at the same dedicated consumer path in
-  # every sandbox. Mounting the directory, rather than the socket inode,
-  # keeps the path usable when the gateway replaces the socket on restart.
-  omnirouteRuntimeMount = sloth: [
-    (sloth.mkdir (sloth.concat' sloth.homeDir "/${runtimePath}"))
-    (sloth.concat' sloth.homeDir "/${consumerRuntimeDirName}")
-  ];
-
-  omnirouteUiOverlay = sloth: [
-    {
-      path = ["bubblewrap"];
-      update = prev:
-        prev
-        // {
-          clearEnv = true;
-          bindEntireStore = false;
-        };
-    }
-    {
-      path = ["bubblewrap" "bind" "ro"];
-      update = prev:
-        prev
-        ++ [(omnirouteRuntimeMount sloth)];
-    }
-  ];
-
   omnirouteSandbox = import ./bubble.nix {
     inherit pkgs;
     name = "omniroute";
@@ -295,18 +167,18 @@
     user = homeName;
     home = homeName;
     network = true;
-    mkOverlay = omnirouteOverlay;
+    mkOverlay = commonGateway.overlay;
   };
 
   omnirouteUiSandbox = import ./bubble.nix {
     inherit pkgs;
     name = "omniroute-ui";
     text = omnirouteUiScript;
-    runtimeInputs = omnirouteUiRuntimeInputs;
+    runtimeInputs = commonGateway.uiRuntimeInputs;
     user = uiHomeName;
     home = uiHomeName;
     network = true;
-    mkOverlay = omnirouteUiOverlay;
+    mkOverlay = commonGateway.uiOverlay {inherit runtimePath consumerRuntimeDirName;};
   };
 in {
   options.services.functora.omniroute = {
@@ -316,8 +188,8 @@ in {
       type = lib.types.str;
       readOnly = true;
       description = ''
-        The model id used as the OpenCode fallback until gateway model
-        discovery is available.
+        The model id used as the OpenCode fallback while gateway model
+        discovery loads or is unavailable.
       '';
     };
 

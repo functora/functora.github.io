@@ -99,6 +99,8 @@
   noProxyHosts = "localhost,127.0.0.1,::1";
 
   sleepBin = "${pkgs.coreutils}/bin/sleep";
+  curlBin = "${pkgs.curl}/bin/curl";
+  dateBin = "${pkgs.coreutils}/bin/date";
   waitAttempts = 100;
   waitIntervalSeconds = "0.1";
   omnirouteReadyTimeoutSeconds = 120;
@@ -172,6 +174,10 @@
   # own the corresponding services.
   #
   llamaCppBaseURL = "http://localhost:${toString config.services.llama-cpp.port}";
+  gatewayOpenCodeConfig = gateway:
+    if gateway.enable
+    then {baseURL = gateway.apiBaseURL;}
+    else null;
   opencodeConfig = pkgs.writeText "opencode.jsonc" (builtins.toJSON (import ./opencode-config.nix {
     inherit llamaCppBaseURL;
     strata =
@@ -182,28 +188,8 @@
         contextLimit = strata.contextLimit;
       }
       else null;
-    omniroute =
-      if omniroute.enable
-      then {
-        model = omniroute.model;
-        baseURL = omniroute.apiBaseURL;
-        discovery =
-          if builtins.compareVersions unst.opencode.version "2.6.0" >= 0
-          then {format = "openai";}
-          else null;
-      }
-      else null;
-    router9 =
-      if router9.enable
-      then {
-        model = router9.model;
-        baseURL = router9.apiBaseURL;
-        discovery =
-          if builtins.compareVersions unst.opencode.version "2.6.0" >= 0
-          then {format = "openai";}
-          else null;
-      }
-      else null;
+    omniroute = gatewayOpenCodeConfig omniroute;
+    router9 = gatewayOpenCodeConfig router9;
   }));
 
   functoraOpencodeJson = pkgs.writeText "functora-opencode.json" (builtins.toJSON {
@@ -301,12 +287,10 @@
     trap cleanup EXIT
     trap 'cleanup; exit 143' TERM INT
 
-    for ((attempt = 0; attempt < ${toString waitAttempts}; attempt++)); do
-      if [ -S "$tailscaled_socket" ]; then
-        break
-      fi
-      ${sleepBin} ${waitIntervalSeconds}
-    done
+    ${commonBridge.waitForSocket {
+      socketPath = "$tailscaled_socket";
+      attempts = waitAttempts;
+    }}
 
     tailscale_auth_key="$(<"${authKeyFile}")"
     if [ -z "$tailscale_auth_key" ]; then
@@ -317,73 +301,72 @@
     ${upCommand}
   '';
 
-  mkRuntimeInputs = server:
-    (with pkgs; [
-      (import ./../pub/vi/nix/default.nix {})
-      fontconfig
-      busybox
-      findutils
-      procps
-      gnutar
-      bash
-      curl
-      wget
-      git
-      gcc
-      ripgrep
-      alacritty
-      xdg-utils
-      tmux
-      nix
-      direnv
-      nix-direnv
-      asciinema
-      asciinema-agg
-      tailscale
-      (
-        if server
-        then unst.opencode
-        else opencodeClient
-      )
-      #
-      # Plugins
-      #
-      functoraOpencodePlugin
-      (writeShellApplication {
-        name = "notify-user";
-        text = ''
-          # The desktop session's LD_LIBRARY_PATH overrides the RUNPATH of the
-          # pinned Nix mpv and breaks its audio libraries with glibc mismatches.
-          unset LD_LIBRARY_PATH
-          for _ in 1 2 3; do
-            ${pkgs.mpv}/bin/mpv \
-              "${pkgs.sound-theme-freedesktop}/share/sounds/freedesktop/stereo/complete.oga"
-          done
-        '';
-      })
-      #
-      # Web
-      #
-      chromium
-      qutebrowser
-      playwright
-      playwright-test
-      cloudflared
-      #
-      # Scripting
-      #
-      uv
-      nodejs
-      python3Minimal
-      nixLd
-      #
-      sleek
-      prettier
-      html-tidy
-      alejandra
-      topiary
-      taplo
-    ]);
+  mkRuntimeInputs = server: (with pkgs; [
+    (import ./../pub/vi/nix/default.nix {})
+    fontconfig
+    busybox
+    findutils
+    procps
+    gnutar
+    bash
+    curl
+    wget
+    git
+    gcc
+    ripgrep
+    alacritty
+    xdg-utils
+    tmux
+    nix
+    direnv
+    nix-direnv
+    asciinema
+    asciinema-agg
+    tailscale
+    (
+      if server
+      then unst.opencode
+      else opencodeClient
+    )
+    #
+    # Plugins
+    #
+    functoraOpencodePlugin
+    (writeShellApplication {
+      name = "notify-user";
+      text = ''
+        # The desktop session's LD_LIBRARY_PATH overrides the RUNPATH of the
+        # pinned Nix mpv and breaks its audio libraries with glibc mismatches.
+        unset LD_LIBRARY_PATH
+        for _ in 1 2 3; do
+          ${pkgs.mpv}/bin/mpv \
+            "${pkgs.sound-theme-freedesktop}/share/sounds/freedesktop/stereo/complete.oga"
+        done
+      '';
+    })
+    #
+    # Web
+    #
+    chromium
+    qutebrowser
+    playwright
+    playwright-test
+    cloudflared
+    #
+    # Scripting
+    #
+    uv
+    nodejs
+    python3Minimal
+    nixLd
+    #
+    sleek
+    prettier
+    html-tidy
+    alejandra
+    topiary
+    taplo
+  ]);
 
   serverHostname = "vibe-server";
   serverStateDir = "$HOME/.local/state/tailscale/server";
@@ -405,35 +388,56 @@
 
   ntfyEgress = lib.optionalString ntfyEnabled proxyExports;
 
+  bridgeEnabled = strata.enable || omniroute.enable || router9.enable;
+
+  bridgeSetup = lib.optionalString bridgeEnabled ''
+    bridge_pids=()
+    cleanup_bridges() {
+      if [ "''${#bridge_pids[@]}" -gt 0 ]; then
+        kill "''${bridge_pids[@]}" 2>/dev/null || true
+        wait "''${bridge_pids[@]}" 2>/dev/null || true
+      fi
+    }
+  '';
+
+  waitForUnixHealth = lib.optionalString (omniroute.enable || router9.enable) ''
+    wait_for_unix_health() {
+      local socket="$1"
+      local url="$2"
+      local deadline
+      deadline=$(($(${dateBin} +%s) + $3))
+      while [ "$(${dateBin} +%s)" -le "$deadline" ]; do
+        if [ -S "$socket" ] \
+          && ${curlBin} --fail --silent --max-time 1 \
+            --unix-socket "$socket" "$url" >/dev/null 2>&1; then
+          return 0
+        fi
+        ${sleepBin} 0.1
+      done
+      return 1
+    }
+  '';
+
   # The bridge from the Strata socket to the loopback port opencode talks to.
   # The socket appears when the Strata sandbox starts, which may be after this
   # one, so the bridge waits for it before it starts.
   strataBridgeStart = lib.optionalString strata.enable ''
-    strata_bridge_pid=""
     strata_bridge_socket="$HOME/${strataSocketPath}"
-    strata_bridge_cleanup() {
-      if [ -n "$strata_bridge_pid" ]; then
-        kill "$strata_bridge_pid" 2>/dev/null || true
-        wait "$strata_bridge_pid" 2>/dev/null || true
-      fi
-    }
     ${commonBridge.waitForSocket {
-      socketPath = "\$strata_bridge_socket";
+      socketPath = "$strata_bridge_socket";
       attempts = waitAttempts;
     }}
     if [ -S "$strata_bridge_socket" ]; then
       ${commonBridge.listenTcp {
-        socketPath = "\$strata_bridge_socket";
-        tcpAddress = strata.apiAddress;
-        tcpPort = strata.apiPort;
-      }} &
-      strata_bridge_pid=$!
+      socketPath = "$strata_bridge_socket";
+      tcpAddress = strata.apiAddress;
+      tcpPort = strata.apiPort;
+    }} &
+      bridge_pids+=("$!")
     else
       echo "vibe: no Strata socket at $strata_bridge_socket; the local provider stays unavailable" >&2
     fi
   '';
-
-  strataBridgeCleanup = lib.optionalString strata.enable "strata_bridge_cleanup";
 
   # The bridge from the OmniRoute socket to the loopback port opencode talks
   # to. The gateway may start after this service, so readiness is checked
@@ -441,40 +445,18 @@
   # running: a gateway restart replaces the socket inode at the same path and
   # later connections use the new one.
   omnirouteBridgeStart = lib.optionalString omniroute.enable ''
-    omniroute_bridge_pid=""
     omniroute_bridge_socket="$HOME/${omnirouteSocketPath}"
-    omniroute_bridge_cleanup() {
-      if [ -n "$omniroute_bridge_pid" ]; then
-        kill "$omniroute_bridge_pid" 2>/dev/null || true
-        wait "$omniroute_bridge_pid" 2>/dev/null || true
-      fi
-    }
-
-    omniroute_ready_deadline=$(($(date +%s) + ${toString omnirouteReadyTimeoutSeconds}))
-    omniroute_ready=0
-    while [ "$(date +%s)" -le "$omniroute_ready_deadline" ]; do
-      if [ -S "$omniroute_bridge_socket" ] \
-        && curl --fail --silent --max-time 1 \
-          --unix-socket "$omniroute_bridge_socket" \
-          "${omniroute.apiRootURL}/healthz" >/dev/null 2>&1; then
-        omniroute_ready=1
-        break
-      fi
-      sleep 0.1
-    done
-    if [ "$omniroute_ready" -ne 1 ]; then
+    if ! wait_for_unix_health "$omniroute_bridge_socket" "${omniroute.apiRootURL}/healthz" ${toString omnirouteReadyTimeoutSeconds}; then
       echo "vibe: OmniRoute did not become ready at $omniroute_bridge_socket; the local provider stays unavailable for now" >&2
     fi
 
     ${commonBridge.listenTcp {
-      socketPath = "\$omniroute_bridge_socket";
+      socketPath = "$omniroute_bridge_socket";
       tcpAddress = omniroute.apiAddress;
       tcpPort = omniroute.apiPort;
     }} &
-    omniroute_bridge_pid=$!
+    bridge_pids+=("$!")
   '';
-
-  omnirouteBridgeCleanup = lib.optionalString omniroute.enable "omniroute_bridge_cleanup";
 
   # The bridge from the router9 socket to the loopback port opencode talks
   # to. The gateway may start after this service, so readiness is checked
@@ -482,45 +464,25 @@
   # running: a gateway restart replaces the socket inode at the same path and
   # later connections use the new one.
   router9BridgeStart = lib.optionalString router9.enable ''
-    router9_bridge_pid=""
     router9_bridge_socket="$HOME/${router9SocketPath}"
-    router9_bridge_cleanup() {
-      if [ -n "$router9_bridge_pid" ]; then
-        kill "$router9_bridge_pid" 2>/dev/null || true
-        wait "$router9_bridge_pid" 2>/dev/null || true
-      fi
-    }
-
-    router9_ready_deadline=$(($(date +%s) + ${toString router9ReadyTimeoutSeconds}))
-    router9_ready=0
-    while [ "$(date +%s)" -le "$router9_ready_deadline" ]; do
-      if [ -S "$router9_bridge_socket" ] \
-        && curl --fail --silent --max-time 1 \
-          --unix-socket "$router9_bridge_socket" \
-          "${router9.apiRootURL}/api/health" >/dev/null 2>&1; then
-        router9_ready=1
-        break
-      fi
-      sleep 0.1
-    done
-    if [ "$router9_ready" -ne 1 ]; then
+    if ! wait_for_unix_health "$router9_bridge_socket" "${router9.apiRootURL}/api/health" ${toString router9ReadyTimeoutSeconds}; then
       echo "vibe: 9Router did not become ready at $router9_bridge_socket; the local provider stays unavailable for now" >&2
     fi
 
     ${commonBridge.listenTcp {
-      socketPath = "\$router9_bridge_socket";
+      socketPath = "$router9_bridge_socket";
       tcpAddress = router9.apiAddress;
       tcpPort = router9.apiPort;
     }} &
-    router9_bridge_pid=$!
+    bridge_pids+=("$!")
   '';
-
-  router9BridgeCleanup = lib.optionalString router9.enable "router9_bridge_cleanup";
 
   serverScript =
     secretPreflight serverAuthKeyFile
     + ntfyPreflight
     + serverProxyEnvClear
+    + bridgeSetup
+    + waitForUnixHealth
     + strataBridgeStart
     + omnirouteBridgeStart
     + router9BridgeStart
@@ -528,7 +490,7 @@
       authKeyFile = serverAuthKeyFile;
       stateDir = serverStateDir;
       hostname = serverHostname;
-      extraCleanup = lib.concatStringsSep "\n" [strataBridgeCleanup omnirouteBridgeCleanup router9BridgeCleanup];
+      extraCleanup = lib.optionalString bridgeEnabled "cleanup_bridges";
     }
     + ntfyEgress
     + ''

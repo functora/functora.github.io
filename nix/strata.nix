@@ -7,8 +7,8 @@
   cfg = config.services.functora.strata;
   commonBridge = import ./common-bridge.nix {inherit pkgs;};
 
-  strataRevision = "f464cd92b7d407e65a9a56bc345e12b9d21983eb";
-  strataNarHash = "sha256-BbnztRetsT0QqDneW+NyJ15fYh/TVHGu3wfp5b7lYrk=";
+  strataRevision = "23635559bfb36f95287bddcd3d587916b323e688";
+  strataNarHash = "sha256-YvY/OERWJmQYXDHXr+FiY0X28EuHxMz1a6k+tTAB7BA=";
   strataFlake = builtins.getFlake "tarball+https://github.com/functora/Strata/archive/${strataRevision}.tar.gz?narHash=${strataNarHash}";
   strataSystem = pkgs.stdenv.hostPlatform.system;
   strataPackage = strataFlake.packages.${strataSystem}.strata-obliterated;

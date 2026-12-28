@@ -242,12 +242,6 @@ export interface RecoveryPlan {
   readonly delayMs: number;
 }
 
-/** Success result after a model succeeds. */
-export interface SuccessResult {
-  readonly state: SessionRecovery;
-  readonly preferredIndex?: number;
-}
-
 /** Positive number helper. */
 function positiveNumber(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) && value > 0
@@ -329,20 +323,6 @@ function planAt(
   return { state, targetIndex, target, delayMs };
 }
 
-/** Restore failure state after a success. */
-export function recordSuccess(
-  state: SessionRecovery,
-  now: number,
-): SuccessResult {
-  const cleaned = replaceFailure(state, currentModel(state), undefined);
-  const preferredIndex = state.ladder
-    .slice(0, state.currentIndex)
-    .findIndex((model) => cooldownUntil(cleaned, model) <= now);
-  return preferredIndex === -1
-    ? { state: cleaned }
-    : { state: cleaned, preferredIndex };
-}
-
 /** Get the current model from recovery state. */
 export function currentModel(state: SessionRecovery): ModelRef {
   return state.ladder[state.currentIndex] ?? state.ladder[0];
@@ -388,17 +368,6 @@ export function withCurrentIndex(
   currentIndex: number,
 ): SessionRecovery {
   return { ...state, currentIndex };
-}
-
-/** Find the first model (earlier in ladder) that is not cooling down. */
-export function preferredModelIndex(
-  state: SessionRecovery,
-  now: number,
-): number | undefined {
-  const index = state.ladder
-    .slice(0, state.currentIndex)
-    .findIndex((model) => cooldownUntil(state, model) <= now);
-  return index === -1 ? undefined : index;
 }
 
 /** Check if two model refs are the same. */

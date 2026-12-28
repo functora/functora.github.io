@@ -44,9 +44,7 @@ import {
   modelKey,
   modelRefFrom,
   planContinuation,
-  preferredModelIndex,
   recordFailure,
-  recordSuccess,
   sameModel,
   withCurrentIndex,
   type FallbackConfig,
@@ -225,23 +223,6 @@ export async function setupFunctoraOpencode(
     }
   };
 
-  const restorePreferredModel = async (
-    sessionID: string,
-    recovery: SessionRecovery,
-    index: number,
-  ): Promise<void> => {
-    const target = recovery.ladder[index];
-    if (!target || sameModel(currentModel(recovery), target)) return;
-    try {
-      await switchRecoveryModel(sessionID, target);
-    } catch (error) {
-      console.error(
-        `functora-opencode: could not restore model for session ${sessionID}:`,
-        error,
-      );
-    }
-  };
-
   const sendContinue = async (sessionID: string): Promise<void> => {
     try {
       const target = pendingTargets.get(sessionID);
@@ -292,15 +273,6 @@ export async function setupFunctoraOpencode(
     scheduleRetry(sessionID, "backoff", plan.delayMs);
   };
 
-  const restoreAfterSuccess = async (sessionID: string): Promise<void> => {
-    const recovery = recoveries.get(sessionID);
-    if (!recovery) return;
-    const result = recordSuccess(recovery, Date.now());
-    setRecovery(sessionID, result.state);
-    if (result.preferredIndex === undefined) return;
-    await restorePreferredModel(sessionID, result.state, result.preferredIndex);
-  };
-
   const restoreBeforePrompt = async (
     event: SessionPromptEvent,
   ): Promise<void> => {
@@ -333,11 +305,7 @@ export async function setupFunctoraOpencode(
         createRecovery(actual, fallbackConfig, availableModels),
       );
       pendingTargets.delete(event.sessionID);
-      return;
     }
-    const preferred = preferredModelIndex(existing, Date.now());
-    if (preferred === undefined) return;
-    await restorePreferredModel(event.sessionID, existing, preferred);
   };
 
   const onModelRequest = (event: SessionModelRequestEvent): void => {
@@ -482,7 +450,6 @@ export async function setupFunctoraOpencode(
     if (event.type === "session.execution.succeeded") {
       continuationAttempts.delete(sessionID);
       pendingTargets.delete(sessionID);
-      if (fallbackEnabled) await restoreAfterSuccess(sessionID);
     }
 
     if (event.type === "session.execution.interrupted" && fallbackEnabled) {

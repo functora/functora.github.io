@@ -9,9 +9,7 @@ import {
   modelRefFrom,
   parseModelRef,
   planContinuation,
-  preferredModelIndex,
   recordFailure,
-  recordSuccess,
   withCurrentIndex,
 } from "../dist/recovery.js";
 
@@ -232,37 +230,4 @@ test("selects the highest-priority eligible model when a fallback threshold is r
   const plan = planContinuation(warmed, 25_000, retry, 10_000);
   assert.equal(plan.target.providerID, "backup");
   assert.equal(plan.delayMs, 5_000);
-});
-
-test("resets the successful model and restores an eligible higher-priority model", () => {
-  const state = {
-    ladder: [primary, first],
-    currentIndex: 1,
-    failures: new Map([
-      [
-        `${primary.providerID}/${primary.id}`,
-        { attempts: 2, cooldownUntil: 50_000 },
-      ],
-      [
-        `${first.providerID}/${first.id}`,
-        { attempts: 1, cooldownUntil: 80_000 },
-      ],
-    ]),
-  };
-
-  const early = recordSuccess(state, 40_000);
-  assert.equal(early.preferredIndex, undefined);
-  assert.equal(
-    early.state.failures.has(`${first.providerID}/${first.id}`),
-    false,
-  );
-  assert.equal(
-    early.state.failures.has(`${primary.providerID}/${primary.id}`),
-    true,
-  );
-  assert.equal(preferredModelIndex(early.state, 40_000), undefined);
-
-  const recovered = recordSuccess(state, 50_000);
-  assert.equal(recovered.preferredIndex, 0);
-  assert.equal(preferredModelIndex(recovered.state, 50_000), 0);
 });

@@ -223,6 +223,7 @@
         models = [
           "opencode/deepseek-v4.1-flash-free"
           "kilo/openrouter/free"
+          "/free/i"
           "nvidia/minimaxai/minimax-m3.1-flash"
         ];
         afterDelayMs = 60000;

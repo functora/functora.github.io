@@ -753,7 +753,7 @@ test("retries the model switch before sending the fallback continuation", async 
   harness.restore();
 });
 
-test("restores a higher-priority model on success after cooldown", async () => {
+test("preserves the fallback model after a successful execution", async () => {
   const harness = createHarness({ model: PRIMARY });
   const cleanup = await setupFunctoraOpencode(
     harness.ctx,
@@ -776,17 +776,15 @@ test("restores a higher-priority model on success after cooldown", async () => {
   await new Promise((resolve) => setTimeout(resolve, 30));
   harness.emit(started("ses_restore"));
   harness.emit(succeeded("ses_restore"));
-  await waitUntil(() => harness.switchModelCalls.length >= 2);
+  await new Promise((resolve) => setTimeout(resolve, 20));
 
-  assert.deepEqual(harness.switchModelCalls[1], {
-    sessionID: "ses_restore",
-    model: PRIMARY,
-  });
+  assert.equal(harness.switchModelCalls.length, 1);
+  assert.deepEqual(harness.model, FIRST);
   await cleanup();
   harness.restore();
 });
 
-test("restores a higher-priority model before a new prompt", async () => {
+test("preserves the fallback model before a new prompt", async () => {
   const harness = createHarness({ model: PRIMARY });
   const cleanup = await setupFunctoraOpencode(
     harness.ctx,
@@ -800,10 +798,8 @@ test("restores a higher-priority model before a new prompt", async () => {
   await new Promise((resolve) => setTimeout(resolve, 15));
   const onPrompt = harness.hooks.get("prompt");
   await onPrompt({ sessionID: "ses_prompt", messageID: "msg_1" });
-  assert.deepEqual(harness.switchModelCalls[1], {
-    sessionID: "ses_prompt",
-    model: PRIMARY,
-  });
+  assert.equal(harness.switchModelCalls.length, 1);
+  assert.equal(harness.model.providerID, "backup");
   await cleanup();
   harness.restore();
 });

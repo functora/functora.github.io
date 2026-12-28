@@ -43,26 +43,6 @@
     model = "opencode/deepseek-v4-flash-free";
     plugins = ["./plugins/functora-opencode" "./plugins/opencode-goal"];
     providers = {
-      "free-api" = {
-        package = openAiCompatiblePackage;
-        name = "free-api";
-        settings = {
-          baseURL = "https://openai.good.hidns.vip/v1";
-          apiKey = "https://github.com/smanx/free-api";
-        };
-        models = mkModels [
-          "deepseek-ai/deepseek-v4-flash-0731"
-          "minimaxai/minimax-m3"
-          "z-ai/glm-5.2"
-          "moonshotai/kimi-k3"
-          "qwen3.8-flash"
-          "nvidia/nemotron-3-ultra-550b-a55b"
-          "ai-model"
-          "qwen3.8-max"
-          "deepseek-v4-flash-thinking"
-          "grok-4.20-fast"
-        ];
-      };
       "llama-cpp" = {
         package = openAiCompatiblePackage;
         name = "llama-cpp";

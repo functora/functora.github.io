@@ -5,7 +5,7 @@ import { setupFunctoraOpencode } from "../dist/setup.js";
 
 const LOCATION = "/tmp/functora-opencode-test";
 
-const PRIMARY = { providerID: "free-api", id: "deepseek-ai/deepseek-v4" };
+const PRIMARY = { providerID: "opencode", id: "deepseek-ai/deepseek-v4" };
 const FIRST = { providerID: "backup", id: "glm-5.2" };
 const SECOND = { providerID: "llama-cpp", id: "self-hosted" };
 

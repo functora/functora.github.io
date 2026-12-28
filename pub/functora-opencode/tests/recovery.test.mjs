@@ -18,15 +18,15 @@ import {
 const retry = { initialDelayMs: 5_000, factor: 2, maxDelayMs: 3_600_000 };
 const afterDelay = 60_000;
 
-const primary = { providerID: "free-api", id: "deepseek-ai/deepseek-v4" };
+const primary = { providerID: "opencode", id: "deepseek-ai/deepseek-v4" };
 const first = { providerID: "backup", id: "glm-5.2" };
 const second = { providerID: "llama-cpp", id: "self-hosted" };
 
 const config = { models: [first, second], afterDelayMs: afterDelay };
 
 test("parses provider, nested model id, and variant", () => {
-  assert.deepEqual(parseModelRef("free-api/deepseek-ai/deepseek-v4#fast"), {
-    providerID: "free-api",
+  assert.deepEqual(parseModelRef("opencode/deepseek-ai/deepseek-v4#fast"), {
+    providerID: "opencode",
     id: "deepseek-ai/deepseek-v4",
     variant: "fast",
   });
@@ -37,17 +37,17 @@ test("parses provider, nested model id, and variant", () => {
 });
 
 test("treats the default variant as no variant", () => {
-  assert.deepEqual(parseModelRef("free-api/model#default"), {
-    providerID: "free-api",
+  assert.deepEqual(parseModelRef("opencode/model#default"), {
+    providerID: "opencode",
     id: "model",
   });
   assert.equal(
-    modelKey({ providerID: "free-api", id: "model", variant: "default" }),
-    modelKey({ providerID: "free-api", id: "model" }),
+    modelKey({ providerID: "opencode", id: "model", variant: "default" }),
+    modelKey({ providerID: "opencode", id: "model" }),
   );
   assert.deepEqual(
-    modelRefFrom({ providerID: "free-api", id: "model", variant: "default" }),
-    { providerID: "free-api", id: "model" },
+    modelRefFrom({ providerID: "opencode", id: "model", variant: "default" }),
+    { providerID: "opencode", id: "model" },
   );
 });
 
@@ -71,9 +71,9 @@ test("normalizes fallback configuration and ignores invalid models", () => {
   assert.deepEqual(
     normalizeFallbackConfig({
       models: [
-        "free-api/deepseek-ai/deepseek-v4#fast",
+        "opencode/deepseek-ai/deepseek-v4#fast",
         "invalid",
-        "free-api/deepseek-ai/deepseek-v4#fast",
+        "opencode/deepseek-ai/deepseek-v4#fast",
         42,
       ],
       afterDelayMs: 25,
@@ -81,7 +81,7 @@ test("normalizes fallback configuration and ignores invalid models", () => {
     {
       models: [
         {
-          providerID: "free-api",
+          providerID: "opencode",
           id: "deepseek-ai/deepseek-v4",
           variant: "fast",
         },
@@ -109,12 +109,12 @@ test("keeps auto-continuing the current model below the fallback threshold", () 
   let state = createRecovery(primary, config);
 
   let plan = recordFailure(state, 0, retry, afterDelay);
-  assert.equal(plan.target.providerID, "free-api");
+  assert.equal(plan.target.providerID, "opencode");
   assert.equal(plan.delayMs, 5_000);
   state = plan.state;
 
   plan = recordFailure(state, 5_000, retry, afterDelay);
-  assert.equal(plan.target.providerID, "free-api");
+  assert.equal(plan.target.providerID, "opencode");
   assert.equal(plan.delayMs, 10_000);
 });
 
@@ -154,7 +154,7 @@ test("promotes a higher-priority model when its cooldown expires earlier", () =>
   };
 
   const plan = planContinuation(state, 0, retry, afterDelay);
-  assert.equal(plan.target.providerID, "free-api");
+  assert.equal(plan.target.providerID, "opencode");
   assert.equal(plan.delayMs, 3_000);
 
   const stillCooling = {
@@ -192,7 +192,7 @@ test("waits for the earliest cooldown when every model is cooling", () => {
   };
 
   const plan = planContinuation(state, 0, retry, 10_000);
-  assert.equal(plan.target.providerID, "free-api");
+  assert.equal(plan.target.providerID, "opencode");
   assert.equal(plan.delayMs, 25_000);
 });
 

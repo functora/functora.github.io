@@ -144,6 +144,11 @@ const succeeded = (sessionID) => ({
   data: { sessionID },
 });
 
+const started = (sessionID) => ({
+  type: "session.execution.started",
+  data: { sessionID },
+});
+
 const idle = (sessionID) => ({
   type: "session.idle",
   data: { sessionID },
@@ -393,6 +398,76 @@ test("backs off exponentially between retries", async () => {
       .map((message) => /retrying in (\d+)ms/.exec(message)?.[1])
       .filter((delay) => delay !== undefined),
     ["5", "10", "20"],
+  );
+  await cleanup();
+  harness.restore();
+});
+
+test("backs off exponentially between automatic continuations", async () => {
+  const harness = createHarness();
+  const originalSynthetic = harness.ctx.session.synthetic;
+  const syntheticTimes = [];
+  harness.ctx.session.synthetic = async (input) => {
+    syntheticTimes.push(Date.now());
+    return originalSynthetic(input);
+  };
+  const cleanup = await setupFunctoraOpencode(harness.ctx, {
+    ...config(),
+    autoContinue: {
+      retry: { initialDelayMs: 20, factor: 2, maxDelayMs: 80 },
+    },
+  });
+  await executeEnableCommand(harness, "ses_provider_backoff");
+
+  harness.emit(failed("ses_provider_backoff"));
+  await waitUntil(() => syntheticTimes.length >= 1);
+  for (const expected of [2, 3]) {
+    harness.emit(started("ses_provider_backoff"));
+    harness.emit(failed("ses_provider_backoff"));
+    await waitUntil(() => syntheticTimes.length >= expected);
+  }
+
+  const gaps = syntheticTimes
+    .slice(1)
+    .map((time, index) => time - syntheticTimes[index]);
+  assert.ok(gaps[0] >= 35, `expected a 40ms backoff, got ${gaps[0]}ms`);
+  assert.ok(gaps[1] >= 75, `expected an 80ms backoff, got ${gaps[1]}ms`);
+  await cleanup();
+  harness.restore();
+});
+
+test("resets the continuation backoff after a successful execution", async () => {
+  const harness = createHarness();
+  const originalSynthetic = harness.ctx.session.synthetic;
+  const syntheticTimes = [];
+  harness.ctx.session.synthetic = async (input) => {
+    syntheticTimes.push(Date.now());
+    return originalSynthetic(input);
+  };
+  const cleanup = await setupFunctoraOpencode(harness.ctx, {
+    ...config(),
+    autoContinue: {
+      retry: { initialDelayMs: 30, factor: 5, maxDelayMs: 500 },
+    },
+  });
+  await executeEnableCommand(harness, "ses_healed");
+
+  harness.emit(failed("ses_healed"));
+  await waitUntil(() => syntheticTimes.length >= 1);
+  harness.emit(started("ses_healed"));
+  harness.emit(failed("ses_healed"));
+  await waitUntil(() => syntheticTimes.length >= 2);
+
+  harness.emit(started("ses_healed"));
+  harness.emit(succeeded("ses_healed"));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  harness.emit(failed("ses_healed"));
+  await waitUntil(() => syntheticTimes.length >= 3);
+
+  const healedGap = syntheticTimes[2] - syntheticTimes[1];
+  assert.ok(
+    healedGap < 120,
+    `expected the backoff to reset, got ${healedGap}ms`,
   );
   await cleanup();
   harness.restore();

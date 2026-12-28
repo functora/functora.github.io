@@ -34,8 +34,9 @@
   # desktop audio notification, the ntfy.sh mobile notification and the
   # per-session /auto-continue-enable and /auto-continue-disable commands. With
   # auto-continue enabled the notifications only fire when the task finishes or
-  # waits for user input, and a failed "continue" delivery is retried with
-  # exponential backoff capped at one hour.
+  # waits for user input, automatic continuations after failed replies and
+  # failed "continue" deliveries are retried with exponential backoff capped at
+  # one hour, and a successful execution resets the failure backoff.
   #
   # The plugin itself is loaded by opencode from the plugins directory listed in
   # the global configuration (see the overlay below). This derivation builds

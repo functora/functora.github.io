@@ -38,7 +38,10 @@ import {
 
 const CONTINUE_TEXT = "continue";
 
+type RetryKind = "backoff" | "delivery";
+
 interface RetryRecord {
+  readonly kind: RetryKind;
   readonly handle: ReturnType<typeof setTimeout>;
 }
 
@@ -57,7 +60,8 @@ export async function setupFunctoraOpencode(
   const notifiedKinds = new Map<string, Set<NotificationKind>>();
   const notifiedInputs = new Map<string, Set<string>>();
   const retries = new Map<string, RetryRecord>();
-  const attempts = new Map<string, number>();
+  const deliveryAttempts = new Map<string, number>();
+  const continuationAttempts = new Map<string, number>();
 
   const cancelRetry = (sessionID: string): void => {
     const retry = retries.get(sessionID);
@@ -71,7 +75,8 @@ export async function setupFunctoraOpencode(
     modes = setAutoContinueMode(modes, sessionID, "disabled");
     notifiedKinds.delete(sessionID);
     notifiedInputs.delete(sessionID);
-    attempts.delete(sessionID);
+    deliveryAttempts.delete(sessionID);
+    continuationAttempts.delete(sessionID);
     cancelRetry(sessionID);
   };
 
@@ -91,6 +96,18 @@ export async function setupFunctoraOpencode(
     return created;
   };
 
+  const scheduleRetry = (
+    sessionID: string,
+    kind: RetryKind,
+    delay: number,
+  ): void => {
+    cancelRetry(sessionID);
+    const handle = setTimeout(() => {
+      void retryContinue(sessionID, kind);
+    }, delay);
+    retries.set(sessionID, { kind, handle });
+  };
+
   const sendContinue = async (sessionID: string): Promise<void> => {
     try {
       await ctx.session.synthetic({
@@ -99,17 +116,14 @@ export async function setupFunctoraOpencode(
         metadata: { source: "functora-opencode" },
       });
       controls = markContinuationPending(controls, sessionID);
-      attempts.delete(sessionID);
+      deliveryAttempts.delete(sessionID);
       cancelRetry(sessionID);
     } catch (error) {
       controls = markContinuationRetrying(controls, sessionID);
-      const attempt = (attempts.get(sessionID) ?? 0) + 1;
-      attempts.set(sessionID, attempt);
+      const attempt = (deliveryAttempts.get(sessionID) ?? 0) + 1;
+      deliveryAttempts.set(sessionID, attempt);
       const delay = retryDelayMs(attempt, config.autoContinue.retry);
-      const handle = setTimeout(() => {
-        void retryContinue(sessionID);
-      }, delay);
-      retries.set(sessionID, { handle });
+      scheduleRetry(sessionID, "delivery", delay);
       console.error(
         `functora-opencode: could not continue session ${sessionID}, retrying in ${delay}ms:`,
         error,
@@ -117,11 +131,29 @@ export async function setupFunctoraOpencode(
     }
   };
 
-  const retryContinue = async (sessionID: string): Promise<void> => {
+  const scheduleContinue = (sessionID: string): void => {
+    const attempt = (continuationAttempts.get(sessionID) ?? 0) + 1;
+    continuationAttempts.set(sessionID, attempt);
+    const delay = retryDelayMs(attempt, config.autoContinue.retry);
+    scheduleRetry(sessionID, "backoff", delay);
+  };
+
+  const retryContinue = async (
+    sessionID: string,
+    kind: RetryKind,
+  ): Promise<void> => {
     retries.delete(sessionID);
     if (controller.signal.aborted) return;
     if (autoContinueModeOf(modes, sessionID) !== "enabled") return;
-    if (controls.get(sessionID)?.status !== "continuation-retrying") return;
+    const status = controls.get(sessionID)?.status;
+    if (kind === "delivery" && status !== "continuation-retrying") return;
+    if (
+      kind === "backoff" &&
+      status !== "continuation-pending" &&
+      status !== "continuation-retrying"
+    ) {
+      return;
+    }
     await sendContinue(sessionID);
   };
 
@@ -159,17 +191,27 @@ export async function setupFunctoraOpencode(
       action = update.action;
     }
 
+    const retry = retries.get(sessionID);
+    const status = controls.get(sessionID)?.status;
+    if (retry?.kind === "delivery" && status !== "continuation-retrying") {
+      cancelRetry(sessionID);
+      deliveryAttempts.delete(sessionID);
+    }
     if (
-      retries.has(sessionID) &&
-      controls.get(sessionID)?.status !== "continuation-retrying"
+      retry?.kind === "backoff" &&
+      status !== "continuation-pending" &&
+      status !== "continuation-retrying"
     ) {
       cancelRetry(sessionID);
-      attempts.delete(sessionID);
     }
 
     if (event.type === "session.execution.started") {
       notifiedKinds.delete(sessionID);
-      attempts.delete(sessionID);
+      deliveryAttempts.delete(sessionID);
+    }
+
+    if (event.type === "session.execution.succeeded") {
+      continuationAttempts.delete(sessionID);
     }
 
     if (isInputResolution(event)) {
@@ -178,7 +220,7 @@ export async function setupFunctoraOpencode(
     }
 
     if (action === "continue") {
-      await sendContinue(sessionID);
+      scheduleContinue(sessionID);
     }
 
     const kind = kindOf(event);
@@ -223,7 +265,8 @@ export async function setupFunctoraOpencode(
       execute: async ({ sessionID }) => {
         modes = setAutoContinueMode(modes, sessionID, "disabled");
         controls = suppressSessionContinuation(controls, sessionID);
-        attempts.delete(sessionID);
+        deliveryAttempts.delete(sessionID);
+        continuationAttempts.delete(sessionID);
         cancelRetry(sessionID);
       },
     });

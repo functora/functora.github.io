@@ -50,6 +50,7 @@ import {
   sameModel,
   withCurrentIndex,
   type FallbackConfig,
+  type ModelInfo,
   type ModelRef,
   type RecoveryPlan,
   type SessionRecovery,
@@ -88,6 +89,7 @@ export async function setupFunctoraOpencode(
   let controls: SessionControls = new Map();
   let modes: AutoContinueModes = new Map();
   let recoveries: ReadonlyMap<string, SessionRecovery> = new Map();
+  let availableModels: readonly ModelInfo[] = [];
   const notifiedKinds = new Map<string, Set<NotificationKind>>();
   const notifiedInputs = new Map<string, Set<string>>();
   const retries = new Map<string, RetryRecord>();
@@ -106,6 +108,25 @@ export async function setupFunctoraOpencode(
     recoveries = next;
   };
 
+  const loadAvailableModels = async (): Promise<void> => {
+    const list = ctx.model?.list;
+    if (!list) return;
+    try {
+      const result = await list();
+      availableModels = result.data.map((model) => ({
+        providerID: model.providerID,
+        modelID: model.modelID,
+        name: model.name,
+        variant: model.variant,
+      }));
+    } catch (error) {
+      console.error(
+        "functora-opencode: could not list available models:",
+        error,
+      );
+    }
+  };
+
   const deleteRecovery = (sessionID: string): void => {
     if (!recoveries.has(sessionID)) return;
     const next = new Map(recoveries);
@@ -117,11 +138,11 @@ export async function setupFunctoraOpencode(
     if (!fallbackEnabled) return;
     const existing = recoveries.get(sessionID);
     if (!existing) {
-      setRecovery(sessionID, createRecovery(model, fallbackConfig));
+      setRecovery(sessionID, createRecovery(model, fallbackConfig, availableModels));
       return;
     }
     if (!sameModel(currentModel(existing), model)) {
-      setRecovery(sessionID, createRecovery(model, fallbackConfig));
+      setRecovery(sessionID, createRecovery(model, fallbackConfig, availableModels));
       pendingTargets.delete(sessionID);
     }
   };
@@ -299,12 +320,18 @@ export async function setupFunctoraOpencode(
     const existing = recoveries.get(event.sessionID);
     if (!existing) {
       if (actual) {
-        setRecovery(event.sessionID, createRecovery(actual, fallbackConfig));
+        setRecovery(
+          event.sessionID,
+          createRecovery(actual, fallbackConfig, availableModels),
+        );
       }
       return;
     }
     if (actual && !sameModel(currentModel(existing), actual)) {
-      setRecovery(event.sessionID, createRecovery(actual, fallbackConfig));
+      setRecovery(
+        event.sessionID,
+        createRecovery(actual, fallbackConfig, availableModels),
+      );
       pendingTargets.delete(event.sessionID);
       return;
     }
@@ -409,7 +436,7 @@ export async function setupFunctoraOpencode(
     }
     if (fallbackEnabled && !recoveries.has(sessionID)) {
       const model = modelRefFrom(session.model);
-      if (model) setRecovery(sessionID, createRecovery(model, fallbackConfig));
+      if (model) setRecovery(sessionID, createRecovery(model, fallbackConfig, availableModels));
     }
 
     const mode = autoContinueModeOf(modes, sessionID);
@@ -559,6 +586,7 @@ export async function setupFunctoraOpencode(
   });
 
   await registerHooks();
+  await loadAvailableModels();
 
   const eventTask = (async () => {
     try {

@@ -40,6 +40,14 @@ declare module "@opencode/plugin" {
     readonly variant?: string;
   }
 
+  export interface ModelInfo {
+    readonly id?: string;
+    readonly modelID: string;
+    readonly providerID: string;
+    readonly name: string;
+    readonly variant?: string;
+  }
+
   export interface SessionInfo {
     readonly id?: string;
     readonly parentID?: string;
@@ -79,6 +87,11 @@ declare module "@opencode/plugin" {
 
   export interface PluginContext {
     readonly location: LocationInfo;
+    readonly model?: {
+      readonly list: (opts?: unknown) => Promise<{
+        readonly data: readonly ModelInfo[];
+      }>;
+    };
     readonly command: {
       readonly transform: (
         callback: (editor: {

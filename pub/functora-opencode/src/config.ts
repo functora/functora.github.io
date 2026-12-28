@@ -4,11 +4,13 @@ import { join } from "node:path";
 import { asRecord } from "./data.js";
 import {
   DEFAULT_AFTER_DELAY_MS,
-  modelKey,
-  parseModelRef,
+  normalizeFallbackConfig,
   type FallbackConfig,
 } from "./recovery.js";
 import { DEFAULT_RETRY_OPTIONS, type RetryOptions } from "./retry.js";
+
+export { normalizeFallbackConfig };
+export type { FallbackConfig };
 
 export interface ContentTemplate {
   readonly value?: string;
@@ -154,22 +156,6 @@ function normalizeConfig(value: unknown): PluginConfig {
       retry: normalizeRetry(retry),
       fallback: normalizeFallbackConfig(autoContinue.fallback),
     },
-  };
-}
-
-export function normalizeFallbackConfig(value: unknown): FallbackConfig {
-  const fallback = asRecord(value) ?? {};
-  const models = Array.isArray(fallback.models)
-    ? fallback.models.flatMap((item) => {
-        if (typeof item !== "string") return [];
-        const model = parseModelRef(item);
-        return model ? [model] : [];
-      })
-    : [];
-  const unique = new Map(models.map((model) => [modelKey(model), model]));
-  return {
-    models: [...unique.values()],
-    afterDelayMs: positiveNumber(fallback.afterDelayMs, DEFAULT_AFTER_DELAY_MS),
   };
 }
 

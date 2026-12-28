@@ -2,6 +2,12 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { asRecord } from "./data.js";
+import {
+  DEFAULT_AFTER_DELAY_MS,
+  modelKey,
+  parseModelRef,
+  type FallbackConfig,
+} from "./recovery.js";
 import { DEFAULT_RETRY_OPTIONS, type RetryOptions } from "./retry.js";
 
 export interface ContentTemplate {
@@ -28,11 +34,16 @@ export interface NtfyConfig {
   readonly deeplink: string;
 }
 
+export interface AutoContinueConfig {
+  readonly retry: RetryOptions;
+  readonly fallback: FallbackConfig;
+}
+
 export interface PluginConfig {
   readonly notify: NotifyConfig;
   readonly ntfy: NtfyConfig;
   readonly events: Readonly<Record<string, EventRule>>;
-  readonly autoContinue: { readonly retry: RetryOptions };
+  readonly autoContinue: AutoContinueConfig;
 }
 
 export const CONFIG_DIRECTORY = process.env.XDG_CONFIG_HOME
@@ -54,7 +65,10 @@ export const DEFAULT_CONFIG: PluginConfig = {
     deeplink: DEFAULT_DEEPLINK,
   },
   events: {},
-  autoContinue: { retry: DEFAULT_RETRY_OPTIONS },
+  autoContinue: {
+    retry: DEFAULT_RETRY_OPTIONS,
+    fallback: { models: [], afterDelayMs: DEFAULT_AFTER_DELAY_MS },
+  },
 };
 
 export function loadConfig(): PluginConfig {
@@ -114,7 +128,8 @@ function normalizeConfig(value: unknown): PluginConfig {
   const root = asRecord(value) ?? {};
   const notify = asRecord(root.notify) ?? {};
   const ntfy = asRecord(root.ntfy) ?? {};
-  const retry = asRecord(asRecord(root.autoContinue)?.retry) ?? {};
+  const autoContinue = asRecord(root.autoContinue) ?? {};
+  const retry = asRecord(autoContinue.retry) ?? {};
   return {
     notify: {
       enabled: notify.enabled !== false,
@@ -135,7 +150,26 @@ function normalizeConfig(value: unknown): PluginConfig {
         typeof ntfy.deeplink === "string" ? ntfy.deeplink : DEFAULT_DEEPLINK,
     },
     events: normalizeEvents(root.events),
-    autoContinue: { retry: normalizeRetry(retry) },
+    autoContinue: {
+      retry: normalizeRetry(retry),
+      fallback: normalizeFallbackConfig(autoContinue.fallback),
+    },
+  };
+}
+
+export function normalizeFallbackConfig(value: unknown): FallbackConfig {
+  const fallback = asRecord(value) ?? {};
+  const models = Array.isArray(fallback.models)
+    ? fallback.models.flatMap((item) => {
+        if (typeof item !== "string") return [];
+        const model = parseModelRef(item);
+        return model ? [model] : [];
+      })
+    : [];
+  const unique = new Map(models.map((model) => [modelKey(model), model]));
+  return {
+    models: [...unique.values()],
+    afterDelayMs: positiveNumber(fallback.afterDelayMs, DEFAULT_AFTER_DELAY_MS),
   };
 }
 

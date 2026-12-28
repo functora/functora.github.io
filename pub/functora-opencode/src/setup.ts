@@ -1,4 +1,12 @@
-import type { PluginContext, PluginEvent, SessionInfo } from "@opencode/plugin";
+import type {
+  HookRegistration,
+  PluginContext,
+  PluginEvent,
+  SessionInfo,
+  SessionModelRequestEvent,
+  SessionPromptEvent,
+  SessionRetryEvent,
+} from "@opencode/plugin";
 import { loadConfig, type PluginConfig } from "./config.js";
 import { asRecord } from "./data.js";
 import { createDesktopChannel } from "./desktop.js";
@@ -29,6 +37,23 @@ import {
   type SessionControl,
   type SessionControls,
 } from "./policy.js";
+import {
+  createRecovery,
+  currentModel,
+  DEFAULT_AFTER_DELAY_MS,
+  modelKey,
+  modelRefFrom,
+  planContinuation,
+  preferredModelIndex,
+  recordFailure,
+  recordSuccess,
+  sameModel,
+  withCurrentIndex,
+  type FallbackConfig,
+  type ModelRef,
+  type RecoveryPlan,
+  type SessionRecovery,
+} from "./recovery.js";
 import { retryDelayMs } from "./retry.js";
 import {
   autoContinueModeOf,
@@ -54,14 +79,52 @@ export async function setupFunctoraOpencode(
   const projectPath = encodeURIComponent(ctx.location.directory);
   const desktop = createDesktopChannel(config.notify);
   const ntfy = createNtfyChannel(config, project, projectPath, controller.signal);
+  const fallbackConfig: FallbackConfig = config.autoContinue.fallback ?? {
+    models: [],
+    afterDelayMs: DEFAULT_AFTER_DELAY_MS,
+  };
+  const fallbackEnabled = fallbackConfig.models.length > 0;
 
   let controls: SessionControls = new Map();
   let modes: AutoContinueModes = new Map();
+  let recoveries: ReadonlyMap<string, SessionRecovery> = new Map();
   const notifiedKinds = new Map<string, Set<NotificationKind>>();
   const notifiedInputs = new Map<string, Set<string>>();
   const retries = new Map<string, RetryRecord>();
   const deliveryAttempts = new Map<string, number>();
   const continuationAttempts = new Map<string, number>();
+  const pendingTargets = new Map<string, ModelRef>();
+  const requestKinds = new Map<
+    string,
+    Map<string, SessionModelRequestEvent["kind"]>
+  >();
+  const hookRegistrations: HookRegistration[] = [];
+
+  const setRecovery = (sessionID: string, recovery: SessionRecovery): void => {
+    const next = new Map(recoveries);
+    next.set(sessionID, recovery);
+    recoveries = next;
+  };
+
+  const deleteRecovery = (sessionID: string): void => {
+    if (!recoveries.has(sessionID)) return;
+    const next = new Map(recoveries);
+    next.delete(sessionID);
+    recoveries = next;
+  };
+
+  const observeRecoveryModel = (sessionID: string, model: ModelRef): void => {
+    if (!fallbackEnabled) return;
+    const existing = recoveries.get(sessionID);
+    if (!existing) {
+      setRecovery(sessionID, createRecovery(model, fallbackConfig));
+      return;
+    }
+    if (!sameModel(currentModel(existing), model)) {
+      setRecovery(sessionID, createRecovery(model, fallbackConfig));
+      pendingTargets.delete(sessionID);
+    }
+  };
 
   const cancelRetry = (sessionID: string): void => {
     const retry = retries.get(sessionID);
@@ -77,6 +140,9 @@ export async function setupFunctoraOpencode(
     notifiedInputs.delete(sessionID);
     deliveryAttempts.delete(sessionID);
     continuationAttempts.delete(sessionID);
+    deleteRecovery(sessionID);
+    pendingTargets.delete(sessionID);
+    requestKinds.delete(sessionID);
     cancelRetry(sessionID);
   };
 
@@ -108,13 +174,71 @@ export async function setupFunctoraOpencode(
     retries.set(sessionID, { kind, handle });
   };
 
+  const commitRecoveryModel = (sessionID: string, target: ModelRef): void => {
+    const latest = recoveries.get(sessionID);
+    const index = latest?.ladder.findIndex((model) => sameModel(model, target));
+    if (latest && index !== undefined && index >= 0) {
+      setRecovery(sessionID, withCurrentIndex(latest, index));
+    }
+  };
+
+  const switchRecoveryModel = async (
+    sessionID: string,
+    target: ModelRef,
+  ): Promise<void> => {
+    const before = recoveries.get(sessionID);
+    commitRecoveryModel(sessionID, target);
+    try {
+      await ctx.session.switchModel({ sessionID, model: target });
+    } catch (error) {
+      const current = recoveries.get(sessionID);
+      if (
+        before &&
+        current &&
+        current.ladder === before.ladder &&
+        sameModel(currentModel(current), target)
+      ) {
+        setRecovery(sessionID, withCurrentIndex(current, before.currentIndex));
+      }
+      throw error;
+    }
+  };
+
+  const restorePreferredModel = async (
+    sessionID: string,
+    recovery: SessionRecovery,
+    index: number,
+  ): Promise<void> => {
+    const target = recovery.ladder[index];
+    if (!target || sameModel(currentModel(recovery), target)) return;
+    try {
+      await switchRecoveryModel(sessionID, target);
+    } catch (error) {
+      console.error(
+        `functora-opencode: could not restore model for session ${sessionID}:`,
+        error,
+      );
+    }
+  };
+
   const sendContinue = async (sessionID: string): Promise<void> => {
     try {
+      const target = pendingTargets.get(sessionID);
+      const recovery = recoveries.get(sessionID);
+      if (
+        fallbackEnabled &&
+        target &&
+        recovery &&
+        !sameModel(currentModel(recovery), target)
+      ) {
+        await switchRecoveryModel(sessionID, target);
+      }
       await ctx.session.synthetic({
         sessionID,
         text: CONTINUE_TEXT,
         metadata: { source: "functora-opencode" },
       });
+      pendingTargets.delete(sessionID);
       controls = markContinuationPending(controls, sessionID);
       deliveryAttempts.delete(sessionID);
       cancelRetry(sessionID);
@@ -132,10 +256,96 @@ export async function setupFunctoraOpencode(
   };
 
   const scheduleContinue = (sessionID: string): void => {
+    pendingTargets.delete(sessionID);
     const attempt = (continuationAttempts.get(sessionID) ?? 0) + 1;
     continuationAttempts.set(sessionID, attempt);
     const delay = retryDelayMs(attempt, config.autoContinue.retry);
     scheduleRetry(sessionID, "backoff", delay);
+  };
+
+  const scheduleRecoveryContinue = (
+    sessionID: string,
+    plan: RecoveryPlan,
+  ): void => {
+    pendingTargets.set(sessionID, plan.target);
+    scheduleRetry(sessionID, "backoff", plan.delayMs);
+  };
+
+  const restoreAfterSuccess = async (sessionID: string): Promise<void> => {
+    const recovery = recoveries.get(sessionID);
+    if (!recovery) return;
+    const result = recordSuccess(recovery, Date.now());
+    setRecovery(sessionID, result.state);
+    if (result.preferredIndex === undefined) return;
+    await restorePreferredModel(sessionID, result.state, result.preferredIndex);
+  };
+
+  const restoreBeforePrompt = async (
+    event: SessionPromptEvent,
+  ): Promise<void> => {
+    if (!fallbackEnabled || controller.signal.aborted) return;
+    if (autoContinueModeOf(modes, event.sessionID) !== "enabled") return;
+    const session = await ctx.session
+      .get({ sessionID: event.sessionID })
+      .catch((error) => {
+        console.error(
+          `functora-opencode: could not locate session ${event.sessionID}:`,
+          error,
+        );
+        return undefined;
+      });
+    if (!session) return;
+    const actual = modelRefFrom(session.model);
+    const existing = recoveries.get(event.sessionID);
+    if (!existing) {
+      if (actual) {
+        setRecovery(event.sessionID, createRecovery(actual, fallbackConfig));
+      }
+      return;
+    }
+    if (actual && !sameModel(currentModel(existing), actual)) {
+      setRecovery(event.sessionID, createRecovery(actual, fallbackConfig));
+      pendingTargets.delete(event.sessionID);
+      return;
+    }
+    const preferred = preferredModelIndex(existing, Date.now());
+    if (preferred === undefined) return;
+    await restorePreferredModel(event.sessionID, existing, preferred);
+  };
+
+  const onModelRequest = (event: SessionModelRequestEvent): void => {
+    const model = modelRefFrom(event.model);
+    if (model && (event.kind === "primary" || event.kind === "compaction")) {
+      const kinds = requestKinds.get(event.sessionID) ?? new Map();
+      kinds.set(modelKey(model), event.kind);
+      requestKinds.set(event.sessionID, kinds);
+    }
+    if (!fallbackEnabled || controller.signal.aborted) return;
+    if (event.kind !== "primary" || !model) return;
+    observeRecoveryModel(event.sessionID, model);
+  };
+
+  const onRetry = (event: SessionRetryEvent): void => {
+    if (!fallbackEnabled || controller.signal.aborted) return;
+    if (autoContinueModeOf(modes, event.sessionID) !== "enabled") return;
+    const model = modelRefFrom(event.model);
+    if (!model) return;
+    if (requestKinds.get(event.sessionID)?.get(modelKey(model)) !== "primary") {
+      return;
+    }
+    observeRecoveryModel(event.sessionID, model);
+    event.decision = { retry: false };
+  };
+
+  const registerHooks = async (): Promise<void> => {
+    if (!fallbackEnabled) return;
+    hookRegistrations.push(
+      await ctx.session.hook("model.request", onModelRequest),
+    );
+    hookRegistrations.push(await ctx.session.hook("retry", onRetry));
+    hookRegistrations.push(
+      await ctx.session.hook("prompt", restoreBeforePrompt),
+    );
   };
 
   const retryContinue = async (
@@ -160,6 +370,13 @@ export async function setupFunctoraOpencode(
   const handleEvent = async (event: PluginEvent): Promise<void> => {
     const sessionID = sessionIDOfEvent(event);
     if (!sessionID) return;
+    if (
+      !fallbackEnabled &&
+      (event.type === "session.step.started" ||
+        event.type === "session.model.selected")
+    ) {
+      return;
+    }
 
     if (event.type === "session.deleted") {
       clearSession(sessionID);
@@ -182,7 +399,21 @@ export async function setupFunctoraOpencode(
       return;
     }
 
+    if (fallbackEnabled && event.type === "session.model.selected") {
+      const model = modelRefFrom(asRecord(event.data)?.model);
+      if (model) observeRecoveryModel(sessionID, model);
+    }
+    if (fallbackEnabled && event.type === "session.step.started") {
+      const model = modelRefFrom(asRecord(event.data)?.model);
+      if (model) observeRecoveryModel(sessionID, model);
+    }
+    if (fallbackEnabled && !recoveries.has(sessionID)) {
+      const model = modelRefFrom(session.model);
+      if (model) setRecovery(sessionID, createRecovery(model, fallbackConfig));
+    }
+
     const mode = autoContinueModeOf(modes, sessionID);
+    const previousStatus = controls.get(sessionID)?.status;
     let action: ContinuationAction = "stop";
 
     if (isObservedEvent(event)) {
@@ -196,6 +427,7 @@ export async function setupFunctoraOpencode(
     if (retry?.kind === "delivery" && status !== "continuation-retrying") {
       cancelRetry(sessionID);
       deliveryAttempts.delete(sessionID);
+      pendingTargets.delete(sessionID);
     }
     if (
       retry?.kind === "backoff" &&
@@ -203,15 +435,31 @@ export async function setupFunctoraOpencode(
       status !== "continuation-retrying"
     ) {
       cancelRetry(sessionID);
+      pendingTargets.delete(sessionID);
     }
 
     if (event.type === "session.execution.started") {
       notifiedKinds.delete(sessionID);
       deliveryAttempts.delete(sessionID);
+      if (fallbackEnabled) {
+        const wasContinuation =
+          previousStatus === "continuation-pending" ||
+          previousStatus === "continuation-retrying" ||
+          previousStatus === "continuation-running";
+        if (!wasContinuation) {
+          pendingTargets.delete(sessionID);
+        }
+      }
     }
 
     if (event.type === "session.execution.succeeded") {
       continuationAttempts.delete(sessionID);
+      pendingTargets.delete(sessionID);
+      if (fallbackEnabled) await restoreAfterSuccess(sessionID);
+    }
+
+    if (event.type === "session.execution.interrupted" && fallbackEnabled) {
+      pendingTargets.delete(sessionID);
     }
 
     if (isInputResolution(event)) {
@@ -219,8 +467,43 @@ export async function setupFunctoraOpencode(
       notifiedKinds.delete(sessionID);
     }
 
+    let recoveryPlan: RecoveryPlan | undefined;
+    if (
+      fallbackEnabled &&
+      event.type === "session.execution.failed" &&
+      mode === "enabled" &&
+      action !== "stop"
+    ) {
+      const recovery = recoveries.get(sessionID);
+      if (recovery) {
+        recoveryPlan = recordFailure(
+          recovery,
+          Date.now(),
+          config.autoContinue.retry,
+          fallbackConfig.afterDelayMs,
+        );
+        setRecovery(sessionID, recoveryPlan.state);
+      }
+    }
+
     if (action === "continue") {
-      scheduleContinue(sessionID);
+      const recovery = fallbackEnabled ? recoveries.get(sessionID) : undefined;
+      if (recovery) {
+        if (recoveryPlan) {
+          scheduleRecoveryContinue(sessionID, recoveryPlan);
+        } else if (event.type !== "session.execution.failed") {
+          const plan = planContinuation(
+            recovery,
+            Date.now(),
+            config.autoContinue.retry,
+            fallbackConfig.afterDelayMs,
+          );
+          setRecovery(sessionID, plan.state);
+          scheduleRecoveryContinue(sessionID, plan);
+        }
+      } else {
+        scheduleContinue(sessionID);
+      }
     }
 
     const kind = kindOf(event);
@@ -267,10 +550,15 @@ export async function setupFunctoraOpencode(
         controls = suppressSessionContinuation(controls, sessionID);
         deliveryAttempts.delete(sessionID);
         continuationAttempts.delete(sessionID);
+        pendingTargets.delete(sessionID);
+        deleteRecovery(sessionID);
+        requestKinds.delete(sessionID);
         cancelRetry(sessionID);
       },
     });
   });
+
+  await registerHooks();
 
   const eventTask = (async () => {
     try {
@@ -292,6 +580,15 @@ export async function setupFunctoraOpencode(
     controller.abort();
     retries.forEach((retry) => clearTimeout(retry.handle));
     retries.clear();
+    await Promise.all(
+      hookRegistrations.map(async (registration) => {
+        try {
+          await registration.dispose();
+        } catch (error) {
+          console.error("functora-opencode: could not dispose hook:", error);
+        }
+      }),
+    );
     await eventTask;
   };
 }

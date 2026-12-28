@@ -219,6 +219,17 @@
         factor = 2;
         maxDelayMs = 3600000;
       };
+      fallback = {
+        models = [
+          "free-api/deepseek-ai/deepseek-v4-flash-0731"
+          "free-api/z-ai/glm-5.2"
+          "free-api/qwen3.8-flash"
+          "free-api/qwen3.8-max"
+          "free-api/moonshotai/kimi-k3"
+          "llama-cpp/self-hosted"
+        ];
+        afterDelayMs = 60000;
+      };
     };
   });
 

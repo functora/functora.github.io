@@ -7,6 +7,8 @@ export const SUBSCRIBED_EVENT_TYPES = [
   "session.execution.succeeded",
   "session.execution.failed",
   "session.execution.interrupted",
+  "session.step.started",
+  "session.model.selected",
   "session.deleted",
   "session.idle",
   "session.status",

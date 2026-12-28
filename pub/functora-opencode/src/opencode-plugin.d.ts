@@ -34,12 +34,47 @@ declare module "@opencode/plugin" {
     readonly location?: LocationPublicRef;
   }
 
+  export interface ModelRef {
+    readonly providerID: string;
+    readonly id: string;
+    readonly variant?: string;
+  }
+
   export interface SessionInfo {
     readonly id?: string;
     readonly parentID?: string;
     readonly name?: string;
     readonly title?: string;
+    readonly model?: ModelRef;
     readonly location?: LocationPublicRef;
+  }
+
+  export interface HookRegistration {
+    readonly dispose: () => Promise<void>;
+  }
+
+  export interface SessionModelRequestEvent {
+    readonly sessionID: string;
+    readonly agent: string;
+    readonly model: ModelRef;
+    readonly kind: "primary" | "compaction" | "title" | "generate";
+  }
+
+  export interface SessionRetryEvent {
+    readonly sessionID: string;
+    readonly agent: string;
+    readonly model: ModelRef;
+    readonly error: unknown;
+    readonly attempt: number;
+    decision:
+      | { readonly retry: false }
+      | { readonly retry: true; readonly delay: number };
+  }
+
+  export interface SessionPromptEvent {
+    readonly sessionID: string;
+    readonly messageID: string;
+    readonly metadata?: Record<string, unknown>;
   }
 
   export interface PluginContext {
@@ -55,6 +90,24 @@ declare module "@opencode/plugin" {
       readonly get: (opts: {
         readonly sessionID: string;
       }) => Promise<SessionInfo | null>;
+      readonly switchModel: (opts: {
+        readonly sessionID: string;
+        readonly model: ModelRef;
+      }) => Promise<void>;
+      readonly hook: {
+        (
+          name: "retry",
+          callback: (event: SessionRetryEvent) => void | Promise<void>,
+        ): Promise<HookRegistration>;
+        (
+          name: "model.request",
+          callback: (event: SessionModelRequestEvent) => void | Promise<void>,
+        ): Promise<HookRegistration>;
+        (
+          name: "prompt",
+          callback: (event: SessionPromptEvent) => void | Promise<void>,
+        ): Promise<HookRegistration>;
+      };
       readonly synthetic: (opts: {
         readonly sessionID: string;
         readonly text: string;

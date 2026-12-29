@@ -1,8 +1,6 @@
 {
   llamaCppBaseURL,
   strata ? null,
-  omniroute ? null,
-  router9 ? null,
 }: let
   openAiCompatiblePackage = "@opencode/ai/providers/openai-compatible";
   max = left: right:
@@ -16,21 +14,6 @@
         value.name = model;
       })
       models);
-
-  mkLocalGatewayProvider = name: gateway: {
-    package = openAiCompatiblePackage;
-    inherit name;
-    # Leave apiKey unset. OpenCode treats a configured provider without
-    # credentials as keyless and passes `false` to the provider package,
-    # so no ambient key is read and no Authorization header is sent.
-    settings = {
-      baseURL = gateway.baseURL;
-    };
-    # OpenCode discovers the gateway catalog from /v1/models in the background.
-    discovery = {
-      format = "openai";
-    };
-  };
 
   mkProviderEntry = name: provider:
     if provider == null
@@ -104,20 +87,8 @@
       };
     };
 
-  omnirouteProvider =
-    if omniroute == null
-    then null
-    else mkLocalGatewayProvider "OmniRoute (local)" omniroute;
-
-  router9Provider =
-    if router9 == null
-    then null
-    else mkLocalGatewayProvider "router9 (local)" router9;
-
   providers =
     baseConfig.providers
-    // mkProviderEntry "strata" strataProvider
-    // mkProviderEntry "omniroute" omnirouteProvider
-    // mkProviderEntry "router9" router9Provider;
+    // mkProviderEntry "strata" strataProvider;
 in
   baseConfig // {inherit providers;}

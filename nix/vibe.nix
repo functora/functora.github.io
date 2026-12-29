@@ -100,12 +100,8 @@
   noProxyHosts = "localhost,127.0.0.1,::1";
 
   sleepBin = "${pkgs.coreutils}/bin/sleep";
-  curlBin = "${pkgs.curl}/bin/curl";
-  dateBin = "${pkgs.coreutils}/bin/date";
   waitAttempts = 100;
   waitIntervalSeconds = "0.1";
-  omnirouteReadyTimeoutSeconds = 120;
-  router9ReadyTimeoutSeconds = 120;
   tailscaleUpTimeout = "60s";
 
   secretsRelativePath = ".config/vibe/secrets";
@@ -142,43 +138,11 @@
   strataSocketDir = builtins.dirOf strataSocketPath;
 
   #
-  # The local OmniRoute gateway. It answers on a Unix socket in its dedicated
-  # host runtime directory (nix/omniroute.nix owns the socket and declares the
-  # options read here; nix/configuration.nix imports both modules). The Vibe
-  # server sandbox mounts only that runtime directory at a dedicated consumer
-  # path and bridges the socket to a loopback port, which is the endpoint
-  # opencode's provider talks to. The gateway database and credentials stay
-  # outside this sandbox.
-  #
-  omniroute = config.services.functora.omniroute;
-  omnirouteRuntimePath = omniroute.runtimePath;
-  omnirouteSocketPath = omniroute.socketPath;
-  omnirouteSocketDir = builtins.dirOf omnirouteSocketPath;
-
-  #
-  # The local router9 gateway. It answers on a Unix socket in its dedicated
-  # host runtime directory (nix/router9.nix owns the socket and declares the
-  # options read here; nix/configuration.nix imports both modules). The Vibe
-  # server sandbox mounts only that runtime directory at a dedicated consumer
-  # path and bridges the socket to a loopback port, which is the endpoint
-  # opencode's provider talks to. The gateway database and credentials stay
-  # outside this sandbox.
-  #
-  router9 = config.services.functora.router9;
-  router9RuntimePath = router9.runtimePath;
-  router9SocketPath = router9.socketPath;
-  router9SocketDir = builtins.dirOf router9SocketPath;
-
-  #
   # The global opencode config of the sandboxes. nix/opencode-config.nix owns
   # the complete configuration; provider endpoints come from the modules that
   # own the corresponding services.
   #
   llamaCppBaseURL = "http://localhost:${toString config.services.llama-cpp.port}";
-  gatewayOpenCodeConfig = gateway:
-    if gateway.enable
-    then {baseURL = gateway.apiBaseURL;}
-    else null;
   opencodeConfig = pkgs.writeText "opencode.jsonc" (builtins.toJSON (import ./opencode-config.nix {
     inherit llamaCppBaseURL;
     strata =
@@ -189,8 +153,6 @@
         contextLimit = strata.contextLimit;
       }
       else null;
-    omniroute = gatewayOpenCodeConfig omniroute;
-    router9 = gatewayOpenCodeConfig router9;
   }));
 
   functoraOpencodeJson = pkgs.writeText "functora-opencode.json" (builtins.toJSON {
@@ -398,7 +360,7 @@
 
   ntfyEgress = lib.optionalString ntfyEnabled proxyExports;
 
-  bridgeEnabled = strata.enable || omniroute.enable || router9.enable;
+  bridgeEnabled = strata.enable;
 
   bridgeSetup = lib.optionalString bridgeEnabled ''
     bridge_pids=()
@@ -407,24 +369,6 @@
         kill "''${bridge_pids[@]}" 2>/dev/null || true
         wait "''${bridge_pids[@]}" 2>/dev/null || true
       fi
-    }
-  '';
-
-  waitForUnixHealth = lib.optionalString (omniroute.enable || router9.enable) ''
-    wait_for_unix_health() {
-      local socket="$1"
-      local url="$2"
-      local deadline
-      deadline=$(($(${dateBin} +%s) + $3))
-      while [ "$(${dateBin} +%s)" -le "$deadline" ]; do
-        if [ -S "$socket" ] \
-          && ${curlBin} --fail --silent --max-time 1 \
-            --unix-socket "$socket" "$url" >/dev/null 2>&1; then
-          return 0
-        fi
-        ${sleepBin} 0.1
-      done
-      return 1
     }
   '';
 
@@ -449,53 +393,12 @@
     fi
   '';
 
-  # The bridge from the OmniRoute socket to the loopback port opencode talks
-  # to. The gateway may start after this service, so readiness is checked
-  # through the socket before opencode starts. The listener itself is kept
-  # running: a gateway restart replaces the socket inode at the same path and
-  # later connections use the new one.
-  omnirouteBridgeStart = lib.optionalString omniroute.enable ''
-    omniroute_bridge_socket="$HOME/${omnirouteSocketPath}"
-    if ! wait_for_unix_health "$omniroute_bridge_socket" "${omniroute.apiRootURL}/healthz" ${toString omnirouteReadyTimeoutSeconds}; then
-      echo "vibe: OmniRoute did not become ready at $omniroute_bridge_socket; the local provider stays unavailable for now" >&2
-    fi
-
-    ${commonBridge.listenTcp {
-      socketPath = "$omniroute_bridge_socket";
-      tcpAddress = omniroute.apiAddress;
-      tcpPort = omniroute.apiPort;
-    }} &
-    bridge_pids+=("$!")
-  '';
-
-  # The bridge from the router9 socket to the loopback port opencode talks
-  # to. The gateway may start after this service, so readiness is checked
-  # through the socket before opencode starts. The listener itself is kept
-  # running: a gateway restart replaces the socket inode at the same path and
-  # later connections use the new one.
-  router9BridgeStart = lib.optionalString router9.enable ''
-    router9_bridge_socket="$HOME/${router9SocketPath}"
-    if ! wait_for_unix_health "$router9_bridge_socket" "${router9.apiRootURL}/api/health" ${toString router9ReadyTimeoutSeconds}; then
-      echo "vibe: 9Router did not become ready at $router9_bridge_socket; the local provider stays unavailable for now" >&2
-    fi
-
-    ${commonBridge.listenTcp {
-      socketPath = "$router9_bridge_socket";
-      tcpAddress = router9.apiAddress;
-      tcpPort = router9.apiPort;
-    }} &
-    bridge_pids+=("$!")
-  '';
-
   serverScript =
     secretPreflight serverAuthKeyFile
     + ntfyPreflight
     + serverProxyEnvClear
     + bridgeSetup
-    + waitForUnixHealth
     + strataBridgeStart
-    + omnirouteBridgeStart
-    + router9BridgeStart
     + mkTailscaledScript {
       authKeyFile = serverAuthKeyFile;
       stateDir = serverStateDir;
@@ -631,18 +534,6 @@
             (sloth.mkdir (sloth.concat' sloth.homeDir "/${strataSocketDir}"))
             (sloth.concat' sloth.homeDir "/${strataSocketDir}")
           ]
-        ]
-        ++ lib.optionals (server && omniroute.enable) [
-          [
-            (sloth.mkdir (sloth.concat' sloth.homeDir "/${omnirouteRuntimePath}"))
-            (sloth.concat' sloth.homeDir "/${omnirouteSocketDir}")
-          ]
-        ]
-        ++ lib.optionals (server && router9.enable) [
-          [
-            (sloth.mkdir (sloth.concat' sloth.homeDir "/${router9RuntimePath}"))
-            (sloth.concat' sloth.homeDir "/${router9SocketDir}")
-          ]
         ];
     }
     {
@@ -756,18 +647,6 @@ in {
           LockPersonality = true;
           RestrictRealtime = true;
         };
-      };
-    })
-    (lib.mkIf (config.services.functora.vibeServer.enable && omniroute.enable) {
-      systemd.user.services.vibe-server = {
-        after = ["omniroute.service"];
-        wants = ["omniroute.service"];
-      };
-    })
-    (lib.mkIf (config.services.functora.vibeServer.enable && router9.enable) {
-      systemd.user.services.vibe-server = {
-        after = ["router9.service"];
-        wants = ["router9.service"];
       };
     })
   ];

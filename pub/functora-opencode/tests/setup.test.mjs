@@ -198,6 +198,15 @@ async function executeDisableCommand(harness, sessionID) {
   });
 }
 
+async function executeInfiniteCommand(harness, sessionID) {
+  const command = harness.commands.get("auto-continue-infinite");
+  assert.ok(command);
+  await command.execute({
+    sessionID,
+    delivery: "steer",
+  });
+}
+
 const failed = (sessionID) => ({
   type: "session.execution.failed",
   data: { sessionID, error: { message: "boom" } },
@@ -229,6 +238,214 @@ test("registers the auto-continue commands", async () => {
 
   assert.ok(harness.commands.get("auto-continue-enable"));
   assert.ok(harness.commands.get("auto-continue-disable"));
+  assert.ok(harness.commands.get("auto-continue-infinite"));
+  await cleanup();
+  harness.restore();
+});
+
+test("continues after success in infinite mode with an improvement-focused message", async () => {
+  const harness = createHarness();
+  const cleanup = await setupFunctoraOpencode(harness.ctx, config());
+  await executeInfiniteCommand(harness, "ses_infinite");
+
+  harness.emit(succeeded("ses_infinite"));
+  await waitUntil(() => harness.syntheticCalls.length >= 1);
+
+  const [call] = harness.syntheticCalls;
+  assert.equal(call.sessionID, "ses_infinite");
+  assert.notEqual(call.text, "continue");
+  assert.match(call.text, /always something to improve/i);
+  assert.match(call.text, /user's goal/i);
+  assert.match(call.text, /user's request/i);
+  assert.match(call.text, /AGENTS\.md/);
+  assert.match(call.text, /best practices/i);
+  assert.match(call.text, /common sense/i);
+  assert.deepEqual(call.metadata, { source: "functora-opencode" });
+  assert.deepEqual(harness.requests, []);
+  await cleanup();
+  harness.restore();
+});
+
+test("keeps continuing across repeated successes in infinite mode", async () => {
+  const harness = createHarness();
+  const cleanup = await setupFunctoraOpencode(harness.ctx, config());
+  await executeInfiniteCommand(harness, "ses_infinite_loop");
+
+  harness.emit(succeeded("ses_infinite_loop"));
+  await waitUntil(() => harness.syntheticCalls.length >= 1);
+  for (const expected of [2, 3]) {
+    harness.emit(started("ses_infinite_loop"));
+    harness.emit(succeeded("ses_infinite_loop"));
+    await waitUntil(() => harness.syntheticCalls.length >= expected);
+  }
+
+  assert.equal(harness.syntheticCalls.length, 3);
+  assert.ok(
+    harness.syntheticCalls.every(({ text }) => text !== "continue"),
+  );
+  assert.deepEqual(harness.requests, []);
+  await cleanup();
+  harness.restore();
+});
+
+test("uses the regular continuation message for failures in infinite mode", async () => {
+  const harness = createHarness();
+  const cleanup = await setupFunctoraOpencode(harness.ctx, config());
+  await executeInfiniteCommand(harness, "ses_infinite_failure");
+
+  harness.emit(failed("ses_infinite_failure"));
+  await waitUntil(() => harness.syntheticCalls.length >= 1);
+
+  assert.deepEqual(
+    harness.syntheticCalls.map(({ text }) => text),
+    ["continue"],
+  );
+  await cleanup();
+  harness.restore();
+});
+
+test("switches from infinite mode back to enabled mode after success", async () => {
+  const harness = createHarness();
+  const cleanup = await setupFunctoraOpencode(harness.ctx, config());
+  await executeInfiniteCommand(harness, "ses_switch_mode");
+
+  harness.emit(succeeded("ses_switch_mode"));
+  await waitUntil(() => harness.syntheticCalls.length >= 1);
+  harness.emit(started("ses_switch_mode"));
+  await executeEnableCommand(harness, "ses_switch_mode");
+  harness.emit(succeeded("ses_switch_mode"));
+  await waitUntil(() => harness.requests.length >= 1);
+
+  assert.equal(harness.syntheticCalls.length, 1);
+  assert.notEqual(harness.syntheticCalls[0].text, "continue");
+  assert.match(harness.requests[0].body, /Finished\./);
+  await cleanup();
+  harness.restore();
+});
+
+test("switches from enabled mode to infinite mode", async () => {
+  const harness = createHarness();
+  const cleanup = await setupFunctoraOpencode(harness.ctx, config());
+  await executeEnableCommand(harness, "ses_enable_infinite");
+
+  harness.emit(succeeded("ses_enable_infinite"));
+  await waitUntil(() => harness.requests.length >= 1);
+  assert.deepEqual(harness.syntheticCalls, []);
+
+  await executeInfiniteCommand(harness, "ses_enable_infinite");
+  harness.emit(succeeded("ses_enable_infinite"));
+  await waitUntil(() => harness.syntheticCalls.length >= 1);
+
+  assert.notEqual(harness.syntheticCalls[0].text, "continue");
+  await cleanup();
+  harness.restore();
+});
+
+test("cancels a pending infinite continuation when switching to enabled", async () => {
+  const harness = createHarness();
+  const cleanup = await setupFunctoraOpencode(harness.ctx, {
+    ...config(),
+    autoContinue: {
+      retry: { initialDelayMs: 50, factor: 2, maxDelayMs: 100 },
+    },
+  });
+  await executeInfiniteCommand(harness, "ses_cancel_infinite");
+
+  harness.emit(succeeded("ses_cancel_infinite"));
+  await waitUntil(() => harness.sessionGets >= 1);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  await executeEnableCommand(harness, "ses_cancel_infinite");
+  await new Promise((resolve) => setTimeout(resolve, 80));
+
+  assert.deepEqual(harness.syntheticCalls, []);
+  await cleanup();
+  harness.restore();
+});
+
+test("stops an infinite session when disabled", async () => {
+  const harness = createHarness();
+  const cleanup = await setupFunctoraOpencode(harness.ctx, config());
+  await executeInfiniteCommand(harness, "ses_disable_infinite");
+
+  harness.emit(succeeded("ses_disable_infinite"));
+  await waitUntil(() => harness.syntheticCalls.length >= 1);
+  harness.emit(started("ses_disable_infinite"));
+  await executeDisableCommand(harness, "ses_disable_infinite");
+  harness.emit(succeeded("ses_disable_infinite"));
+  await waitUntil(() => harness.requests.length >= 1);
+
+  assert.equal(harness.syntheticCalls.length, 1);
+  await cleanup();
+  harness.restore();
+});
+
+test("waits for required user input in infinite mode", async () => {
+  const harness = createHarness();
+  const cleanup = await setupFunctoraOpencode(harness.ctx, config());
+  await executeInfiniteCommand(harness, "ses_infinite_input");
+
+  harness.emit(permissionAsked("ses_infinite_input"));
+  await waitUntil(() => harness.requests.length >= 1);
+  harness.emit(succeeded("ses_infinite_input"));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(harness.syntheticCalls, []);
+
+  harness.emit({
+    type: "permission.replied",
+    data: { requestID: "per_1", sessionID: "ses_infinite_input" },
+  });
+  await waitUntil(() => harness.syntheticCalls.length >= 1);
+
+  assert.notEqual(harness.syntheticCalls[0].text, "continue");
+  assert.match(harness.syntheticCalls[0].text, /always something to improve/i);
+  await cleanup();
+  harness.restore();
+});
+
+test("retries the infinite continuation with the improvement message", async () => {
+  const harness = createHarness({ failSynthetic: 1 });
+  const cleanup = await setupFunctoraOpencode(harness.ctx, config());
+  await executeInfiniteCommand(harness, "ses_infinite_retry");
+
+  harness.emit(succeeded("ses_infinite_retry"));
+  await waitUntil(() => harness.syntheticCalls.length >= 2);
+
+  assert.equal(harness.syntheticCalls.length, 2);
+  assert.ok(
+    harness.syntheticCalls.every(({ text }) => text !== "continue"),
+  );
+  assert.equal(
+    harness.syntheticCalls[0].text,
+    harness.syntheticCalls[1].text,
+  );
+  await cleanup();
+  harness.restore();
+});
+
+test("falls back after failures in infinite mode", async () => {
+  const harness = createHarness({ model: PRIMARY });
+  const cleanup = await setupFunctoraOpencode(
+    harness.ctx,
+    fallbackConfig(
+      { models: [FIRST], afterDelayMs: 8 },
+      { initialDelayMs: 5, factor: 2, maxDelayMs: 100 },
+    ),
+  );
+  await executeInfiniteCommand(harness, "ses_infinite_fallback");
+
+  harness.emit(failed("ses_infinite_fallback"));
+  await waitUntil(() => harness.syntheticCalls.length >= 1);
+  harness.emit(started("ses_infinite_fallback"));
+  harness.emit(failed("ses_infinite_fallback"));
+  await waitUntil(() => harness.syntheticCalls.length >= 2);
+
+  assert.deepEqual(harness.switchModelCalls, [
+    { sessionID: "ses_infinite_fallback", model: FIRST },
+  ]);
+  assert.deepEqual(
+    harness.syntheticCalls.map(({ text }) => text),
+    ["continue", "continue"],
+  );
   await cleanup();
   harness.restore();
 });

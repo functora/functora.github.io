@@ -19,6 +19,24 @@ test("notifies when the task finishes", () => {
   assert.equal(decide({ kind: "finished" }), "finished");
 });
 
+test("suppresses the finished notification in infinite mode", () => {
+  assert.equal(
+    decide({ kind: "finished", mode: "infinite", action: "continue" }),
+    undefined,
+  );
+});
+
+test("suppresses a failure notification in infinite mode while continuing", () => {
+  assert.equal(
+    decide({ kind: "failed", mode: "infinite", action: "continue" }),
+    undefined,
+  );
+  assert.equal(
+    decide({ kind: "failed", mode: "infinite", action: "wait" }),
+    undefined,
+  );
+});
+
 test("does not repeat a finished notification", () => {
   assert.equal(
     decide({ kind: "finished", notified: new Set(["finished"]) }),

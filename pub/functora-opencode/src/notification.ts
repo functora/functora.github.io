@@ -41,9 +41,12 @@ export function notificationFor(
 ): NotificationKind | undefined {
   switch (request.kind) {
     case "finished":
+      if (request.mode === "infinite") {
+        return undefined;
+      }
       return request.notified.has("finished") ? undefined : "finished";
     case "failed":
-      if (request.mode === "enabled" && request.action !== "stop") {
+      if (request.mode !== "disabled" && request.action !== "stop") {
         return undefined;
       }
       return request.notified.has("failed") ? undefined : "failed";

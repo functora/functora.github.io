@@ -32,11 +32,14 @@
   #
   # functora-opencode plugin (OpenCode V2 API). One package that provides the
   # desktop audio notification, the ntfy.sh mobile notification and the
-  # per-session /auto-continue-enable and /auto-continue-disable commands. With
-  # auto-continue enabled the notifications only fire when the task finishes or
-  # waits for user input, automatic continuations after failed replies and
-  # failed "continue" deliveries are retried with exponential backoff capped at
-  # one hour, and a successful execution resets the failure backoff.
+  # per-session /auto-continue-enable, /auto-continue-infinite and
+  # /auto-continue-disable commands. With auto-continue enabled the
+  # notifications only fire when the task finishes or waits for user input,
+  # automatic continuations after failed replies and failed "continue"
+  # deliveries are retried with exponential backoff capped at one hour, and a
+  # successful execution resets the failure backoff. Infinite mode also
+  # continues after successful stops with an improvement-focused prompt, pausing
+  # only for required user input.
   #
   # The plugin itself is loaded by opencode from the plugins directory listed in
   # the global configuration (see the overlay below). This derivation builds

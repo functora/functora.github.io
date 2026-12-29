@@ -706,6 +706,168 @@ test("clears pending input after success or interruption", () => {
   assert.equal(interrupted.state.size, 0);
 });
 
+test("continues after success only in infinite mode", () => {
+  const enabled = reduce(
+    empty(),
+    {
+      type: "session.execution.succeeded",
+      data: { sessionID: "ses_succeeded" },
+    },
+    "enabled",
+  );
+  const infinite = reduce(
+    empty(),
+    {
+      type: "session.execution.succeeded",
+      data: { sessionID: "ses_succeeded" },
+    },
+    "infinite",
+  );
+
+  assert.equal(enabled.action, "stop");
+  assert.equal(enabled.state.size, 0);
+  assert.equal(infinite.action, "continue");
+  assert.equal(infinite.reason, "infinite");
+  assert.equal(
+    infinite.state.get("ses_succeeded")?.status,
+    "continuation-pending",
+  );
+});
+
+test("keeps continuing repeated successes in infinite mode", () => {
+  const first = reduce(
+    empty(),
+    {
+      type: "session.execution.succeeded",
+      data: { sessionID: "ses_infinite" },
+    },
+    "infinite",
+  );
+  const started = reduce(
+    first.state,
+    {
+      type: "session.execution.started",
+      data: { sessionID: "ses_infinite" },
+    },
+    "infinite",
+  );
+  const second = reduce(
+    started.state,
+    {
+      type: "session.execution.succeeded",
+      data: { sessionID: "ses_infinite" },
+    },
+    "infinite",
+  );
+
+  assert.equal(first.action, "continue");
+  assert.equal(started.action, "stop");
+  assert.equal(
+    started.state.get("ses_infinite")?.status,
+    "continuation-running",
+  );
+  assert.equal(second.action, "continue");
+  assert.equal(second.reason, "infinite");
+});
+
+test("does not duplicate an infinite continuation for a repeated success", () => {
+  const first = reduce(
+    empty(),
+    {
+      type: "session.execution.succeeded",
+      data: { sessionID: "ses_infinite" },
+    },
+    "infinite",
+  );
+  const duplicate = reduce(
+    first.state,
+    {
+      type: "session.execution.succeeded",
+      data: { sessionID: "ses_infinite" },
+    },
+    "infinite",
+  );
+
+  assert.equal(duplicate.action, "stop");
+  assert.equal(
+    duplicate.state.get("ses_infinite")?.status,
+    "continuation-pending",
+  );
+});
+
+test("waits for user input before continuing an infinite success", () => {
+  const asked = reduce(
+    empty(),
+    {
+      type: "permission.asked",
+      data: { id: "per_1", sessionID: "ses_waiting" },
+    },
+    "infinite",
+  );
+  const succeeded = reduce(
+    asked.state,
+    {
+      type: "session.execution.succeeded",
+      data: { sessionID: "ses_waiting" },
+    },
+    "infinite",
+  );
+  const replied = reduce(
+    succeeded.state,
+    {
+      type: "permission.replied",
+      data: { requestID: "per_1", sessionID: "ses_waiting" },
+    },
+    "infinite",
+  );
+
+  assert.equal(succeeded.action, "wait");
+  assert.equal(replied.action, "continue");
+  assert.equal(replied.reason, "infinite");
+});
+
+test("does not continue an infinite success after switching to enabled", () => {
+  const asked = reduce(
+    empty(),
+    {
+      type: "permission.asked",
+      data: { id: "per_1", sessionID: "ses_waiting" },
+    },
+    "infinite",
+  );
+  const succeeded = reduce(
+    asked.state,
+    {
+      type: "session.execution.succeeded",
+      data: { sessionID: "ses_waiting" },
+    },
+    "infinite",
+  );
+  const replied = reduce(
+    succeeded.state,
+    {
+      type: "permission.replied",
+      data: { requestID: "per_1", sessionID: "ses_waiting" },
+    },
+    "enabled",
+  );
+
+  assert.equal(succeeded.action, "wait");
+  assert.equal(replied.action, "stop");
+  assert.equal(replied.state.size, 0);
+});
+
+test("marks failure continuations with the failure reason in infinite mode", () => {
+  const failed = reduce(
+    empty(),
+    { type: "session.execution.failed", data: { sessionID: "ses_failed" } },
+    "infinite",
+  );
+
+  assert.equal(failed.action, "continue");
+  assert.equal(failed.reason, "failure");
+});
+
 test("extracts the session id from every observed event", () => {
   assert.equal(
     sessionIDOfData({

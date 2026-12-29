@@ -34,6 +34,7 @@ import {
   reduceSessionControl,
   suppressSessionContinuation,
   type ContinuationAction,
+  type ContinuationReason,
   type SessionControl,
   type SessionControls,
 } from "./policy.js";
@@ -61,6 +62,11 @@ import {
 } from "./runtime.js";
 
 const CONTINUE_TEXT = "continue";
+export const INFINITE_CONTINUE_TEXT =
+  "There is always something to improve, so do not stop here. " +
+  "Continue implementing the user's goal in the best possible way, " +
+  "aligned with the user's request, AGENTS.md, best practices, and common sense. " +
+  "Only pause when you genuinely need required user input.";
 
 type RetryKind = "backoff" | "delivery";
 
@@ -94,6 +100,7 @@ export async function setupFunctoraOpencode(
   const deliveryAttempts = new Map<string, number>();
   const continuationAttempts = new Map<string, number>();
   const pendingTargets = new Map<string, ModelRef>();
+  const pendingContinuations = new Map<string, ContinuationReason>();
   const requestKinds = new Map<
     string,
     Map<string, SessionModelRequestEvent["kind"]>
@@ -152,6 +159,22 @@ export async function setupFunctoraOpencode(
     retries.delete(sessionID);
   };
 
+  const cancelInfiniteContinuation = (sessionID: string): void => {
+    if (pendingContinuations.get(sessionID) !== "infinite") return;
+    pendingContinuations.delete(sessionID);
+    const status = controls.get(sessionID)?.status;
+    if (
+      status === "continuation-pending" ||
+      status === "continuation-retrying"
+    ) {
+      cancelRetry(sessionID);
+      controls = clearSessionControl(controls, sessionID);
+      deliveryAttempts.delete(sessionID);
+      continuationAttempts.delete(sessionID);
+      pendingTargets.delete(sessionID);
+    }
+  };
+
   const clearSession = (sessionID: string): void => {
     controls = clearSessionControl(controls, sessionID);
     modes = setAutoContinueMode(modes, sessionID, "disabled");
@@ -161,6 +184,7 @@ export async function setupFunctoraOpencode(
     continuationAttempts.delete(sessionID);
     deleteRecovery(sessionID);
     pendingTargets.delete(sessionID);
+    pendingContinuations.delete(sessionID);
     requestKinds.delete(sessionID);
     cancelRetry(sessionID);
   };
@@ -235,9 +259,13 @@ export async function setupFunctoraOpencode(
       ) {
         await switchRecoveryModel(sessionID, target);
       }
+      const text =
+        pendingContinuations.get(sessionID) === "infinite"
+          ? INFINITE_CONTINUE_TEXT
+          : CONTINUE_TEXT;
       await ctx.session.synthetic({
         sessionID,
-        text: CONTINUE_TEXT,
+        text,
         metadata: { source: "functora-opencode" },
       });
       pendingTargets.delete(sessionID);
@@ -277,7 +305,7 @@ export async function setupFunctoraOpencode(
     event: SessionPromptEvent,
   ): Promise<void> => {
     if (!fallbackEnabled || controller.signal.aborted) return;
-    if (autoContinueModeOf(modes, event.sessionID) !== "enabled") return;
+    if (autoContinueModeOf(modes, event.sessionID) === "disabled") return;
     const session = await ctx.session
       .get({ sessionID: event.sessionID })
       .catch((error) => {
@@ -322,7 +350,7 @@ export async function setupFunctoraOpencode(
 
   const onRetry = (event: SessionRetryEvent): void => {
     if (!fallbackEnabled || controller.signal.aborted) return;
-    if (autoContinueModeOf(modes, event.sessionID) !== "enabled") return;
+    if (autoContinueModeOf(modes, event.sessionID) === "disabled") return;
     const model = modelRefFrom(event.model);
     if (!model) return;
     if (requestKinds.get(event.sessionID)?.get(modelKey(model)) !== "primary") {
@@ -349,7 +377,8 @@ export async function setupFunctoraOpencode(
   ): Promise<void> => {
     retries.delete(sessionID);
     if (controller.signal.aborted) return;
-    if (autoContinueModeOf(modes, sessionID) !== "enabled") return;
+    const selectedMode = autoContinueModeOf(modes, sessionID);
+    if (selectedMode === "disabled") return;
     const status = controls.get(sessionID)?.status;
     if (kind === "delivery" && status !== "continuation-retrying") return;
     if (
@@ -357,6 +386,20 @@ export async function setupFunctoraOpencode(
       status !== "continuation-pending" &&
       status !== "continuation-retrying"
     ) {
+      return;
+    }
+    const reason = pendingContinuations.get(sessionID) ?? "failure";
+    if (reason === "infinite" && selectedMode !== "infinite") {
+      pendingContinuations.delete(sessionID);
+      if (
+        status === "continuation-pending" ||
+        status === "continuation-retrying"
+      ) {
+        controls = clearSessionControl(controls, sessionID);
+      }
+      deliveryAttempts.delete(sessionID);
+      continuationAttempts.delete(sessionID);
+      pendingTargets.delete(sessionID);
       return;
     }
     await sendContinue(sessionID);
@@ -410,11 +453,15 @@ export async function setupFunctoraOpencode(
     const mode = autoContinueModeOf(modes, sessionID);
     const previousStatus = controls.get(sessionID)?.status;
     let action: ContinuationAction = "stop";
+    let reason: ContinuationReason = "failure";
 
     if (isObservedEvent(event)) {
       const update = reduceSessionControl(controls, event, mode);
       controls = update.state;
       action = update.action;
+      if (update.reason) {
+        reason = update.reason;
+      }
     }
 
     const retry = retries.get(sessionID);
@@ -423,6 +470,7 @@ export async function setupFunctoraOpencode(
       cancelRetry(sessionID);
       deliveryAttempts.delete(sessionID);
       pendingTargets.delete(sessionID);
+      pendingContinuations.delete(sessionID);
     }
     if (
       retry?.kind === "backoff" &&
@@ -431,11 +479,13 @@ export async function setupFunctoraOpencode(
     ) {
       cancelRetry(sessionID);
       pendingTargets.delete(sessionID);
+      pendingContinuations.delete(sessionID);
     }
 
     if (event.type === "session.execution.started") {
       notifiedKinds.delete(sessionID);
       deliveryAttempts.delete(sessionID);
+      pendingContinuations.delete(sessionID);
       if (fallbackEnabled) {
         const wasContinuation =
           previousStatus === "continuation-pending" ||
@@ -465,7 +515,7 @@ export async function setupFunctoraOpencode(
     if (
       fallbackEnabled &&
       event.type === "session.execution.failed" &&
-      mode === "enabled" &&
+      mode !== "disabled" &&
       action !== "stop"
     ) {
       const recovery = recoveries.get(sessionID);
@@ -481,6 +531,7 @@ export async function setupFunctoraOpencode(
     }
 
     if (action === "continue") {
+      pendingContinuations.set(sessionID, reason);
       const recovery = fallbackEnabled ? recoveries.get(sessionID) : undefined;
       if (recovery) {
         if (recoveryPlan) {
@@ -532,7 +583,19 @@ export async function setupFunctoraOpencode(
       name: "auto-continue-enable",
       description: "Enable automatic continuation for this session",
       execute: async ({ sessionID }) => {
+        const previous = autoContinueModeOf(modes, sessionID);
         modes = setAutoContinueMode(modes, sessionID, "enabled");
+        if (previous === "infinite") {
+          cancelInfiniteContinuation(sessionID);
+        }
+      },
+    });
+
+    editor.add({
+      name: "auto-continue-infinite",
+      description: "Enable infinite automatic continuation for this session",
+      execute: async ({ sessionID }) => {
+        modes = setAutoContinueMode(modes, sessionID, "infinite");
       },
     });
 
@@ -545,6 +608,7 @@ export async function setupFunctoraOpencode(
         deliveryAttempts.delete(sessionID);
         continuationAttempts.delete(sessionID);
         pendingTargets.delete(sessionID);
+        pendingContinuations.delete(sessionID);
         deleteRecovery(sessionID);
         requestKinds.delete(sessionID);
         cancelRetry(sessionID);

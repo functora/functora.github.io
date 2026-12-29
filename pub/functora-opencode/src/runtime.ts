@@ -1,4 +1,4 @@
-export type AutoContinueMode = "disabled" | "enabled";
+export type AutoContinueMode = "disabled" | "enabled" | "infinite";
 
 export type AutoContinueModes = ReadonlyMap<string, AutoContinueMode>;
 
